@@ -1,0 +1,40 @@
+# IDE — IntelliJ IDEA
+.idea/
+*.iml
+
+# IDE — Eclipse
+.settings/
+.classpath
+.project
+bin/
+
+# IDE — VS Code
+.vscode/
+
+# Claude Code
+.claude/
+CLAUDE.local.md
+
+# Serena (LSP symbol cache)
+.serena/
+
+# CocoIndex Code (ccc)
+/.cocoindex_code/
+
+# BMad
+_bmad/
+
+# Java / Maven
+target/
+*.class
+*.jar
+*.war
+*.ear
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+
+# Editor
+*.swp
+*~

@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>cz.gil</groupId>
+        <artifactId>outcome</artifactId>
+        <version>0.1.0</version>
+    </parent>
+
+    <artifactId>outcome-benchmarks</artifactId>
+
+    <name>Outcome Benchmarks</name>
+    <description>JMH performance benchmarks for the Outcome library</description>
+
+    <properties>
+        <maven.deploy.skip>true</maven.deploy.skip>
+        <maven.install.skip>true</maven.install.skip>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>cz.gil</groupId>
+            <artifactId>outcome-core</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.openjdk.jmh</groupId>
+            <artifactId>jmh-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.openjdk.jmh</groupId>
+            <artifactId>jmh-generator-annprocess</artifactId>
+            <scope>provided</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>pw.krejci</groupId>
+                <artifactId>jmh-maven-plugin</artifactId>
+                <version>${jmh-maven-plugin.version}</version>
+                <configuration>
+                    <fork>2</fork>
+                    <warmupIterations>3</warmupIterations>
+                    <iterations>5</iterations>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
+</project>
