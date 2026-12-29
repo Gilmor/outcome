@@ -76,7 +76,7 @@ The library is meant for systems that run hundreds of threads concurrently. `Out
 **Benchmark requirement:** Before 1.0.0 release, run JMH benchmarks comparing:
 1. `AsyncOutcome.map/flatMap` chain vs equivalent `CompletableFuture.thenApply/thenCompose` chain
 2. `Outcome.map/flatMap` chain vs equivalent `Either.map/flatMap` chain
-3. `zip` / `sequence` with 10, 100, 1000 elements
+3. `zip` of 2 and `sequence` of 10, 100 and 1000 elements
 
 **Overhead.** The synchronous `Outcome` allocates the same as `Either` (160 B for the benchmarked chain). On success `AsyncOutcome` costs more than a raw `CompletableFuture`: every stage also carries an `Outcome`. Measured with version 0.2.1 on futures that are still running when the steps are attached (JMH, Java 17, a 4-vCPU virtual machine on Intel Core Ultra 7 255U, median time):
 
@@ -87,6 +87,7 @@ The library is meant for systems that run hundreds of threads concurrently. `Out
 | the same chain, failure | 1086 ns, 1040 B | 161 ns, 448 B |
 | `zip` of 2 (`thenCombine`) | 91 ns, 176 B | 590 ns, 1376 B |
 | `sequence` of 10 (`allOf`) | 0.7 µs, 1592 B | 6 µs, 5920 B |
+| `sequence` of 100 (`allOf`) | 8.6 µs, 14 072 B | 26 µs, 57 568 B |
 | `sequence` of 1000 (`allOf`) | 139 µs, 139 298 B | 271 µs, 576 500 B |
 
 The times are indicative only: on a loaded machine they were up to 3.5 times higher, and those of `sequence` of 1000 differed almost 3 times even between forks of one quiet run. `zip` and `sequence` do more than their counterparts: they complete with the first failure. They are built from JDK stages on purpose, so that long chains of combinators do not overflow the stack.

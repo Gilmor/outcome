@@ -5,7 +5,11 @@ All notable changes to Outcome will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.0.0] - 2026-12-29
+
+The first stable release, and the first one on Maven Central: `cz.gil:outcome-core`. From this
+version on, the public API changes incompatibly only in a new major version. Coming from JitPack,
+replace the group `com.github.Gilmor.outcome` with `cz.gil` and remove the JitPack repository.
 
 ### Added
 
@@ -149,7 +153,7 @@ Initial public release.
 - Comprehensive Javadoc, step-by-step tutorial, migration guide,
   API cookbook, and JMH benchmarks.
 
-[Unreleased]: https://github.com/Gilmor/outcome/compare/v0.2.1...HEAD
+[1.0.0]: https://github.com/Gilmor/outcome/releases/tag/v1.0.0
 [0.2.1]: https://github.com/Gilmor/outcome/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Gilmor/outcome/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Gilmor/outcome/releases/tag/v0.1.0
