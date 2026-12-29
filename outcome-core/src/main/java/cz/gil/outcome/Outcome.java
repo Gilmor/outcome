@@ -116,9 +116,8 @@ import io.vavr.control.Validation;
  * {@link OutOfMemoryError}) and {@link ThreadDeath} are rethrown to the caller. {@link AsyncOutcome}
  * differs: it captures them as a {@code Failure} too, because it has no caller to rethrow to.
  *
- * <p>Serialization (FR44, NFR15):
- * <p>{@code Success} and {@code Failure} are both {@link java.io.Serializable}. An {@code Outcome}
- * instance can be serialized and deserialized transparently when both the success value type
+ * <p>Serialization: {@code Success} and {@code Failure} are both {@link java.io.Serializable}. An
+ * {@code Outcome} instance can be serialized and deserialized transparently when both the success value type
  * {@code T} and the {@link Cause} implementation are themselves {@code Serializable}. This enables
  * use with distributed caches such as Hazelcast. If {@code T} is not {@code Serializable}, a
  * {@link java.io.NotSerializableException} will be thrown at serialization time.
@@ -864,39 +863,57 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * // Failure("bad") — fail-fast, o2 not evaluated further
      * }</pre>
      *
+     * @param o1   the first outcome, must not be null
+     * @param o2   the second outcome, must not be null
+     * @param <T1> the type of the first value
+     * @param <T2> the type of the second value
      * @return {@code Success(Tuple2(v1, v2))} if both succeed, or the first {@code Failure}
      */
-    static <T1, T2> Outcome<Tuple2<T1, T2>> zip(Outcome<T1> o1, Outcome<T2> o2) {
+    static <T1, T2> Outcome<Tuple2<T1, T2>> zip(Outcome<? extends T1> o1, Outcome<? extends T2> o2) {
         Objects.requireNonNull(o1, "o1 must not be null");
         Objects.requireNonNull(o2, "o2 must not be null");
-        if (o1.isFailure()) return failure(((Failure<T1>) o1).cause());
-        if (o2.isFailure()) return failure(((Failure<T2>) o2).cause());
-        return success(Tuple.of(((Success<T1>) o1).value(), ((Success<T2>) o2).value()));
+        if (o1.isFailure()) return failure(((Failure<?>) o1).cause());
+        if (o2.isFailure()) return failure(((Failure<?>) o2).cause());
+        return success(Tuple.of(((Success<? extends T1>) o1).value(), ((Success<? extends T2>) o2).value()));
     }
 
     /**
      * Combines three {@code Outcome}s into a {@code Tuple3}, fail-fast on the first Failure.
      *
+     * @param o1   the first outcome, must not be null
+     * @param o2   the second outcome, must not be null
+     * @param o3   the third outcome, must not be null
+     * @param <T1> the type of the first value
+     * @param <T2> the type of the second value
+     * @param <T3> the type of the third value
      * @return {@code Success(Tuple3(v1, v2, v3))} if all succeed, or the first {@code Failure}
      */
     static <T1, T2, T3> Outcome<Tuple3<T1, T2, T3>> zip(
-            Outcome<T1> o1, Outcome<T2> o2, Outcome<T3> o3) {
+            Outcome<? extends T1> o1, Outcome<? extends T2> o2, Outcome<? extends T3> o3) {
         Objects.requireNonNull(o1, "o1 must not be null");
         Objects.requireNonNull(o2, "o2 must not be null");
         Objects.requireNonNull(o3, "o3 must not be null");
-        if (o1.isFailure()) return failure(((Failure<T1>) o1).cause());
-        if (o2.isFailure()) return failure(((Failure<T2>) o2).cause());
-        if (o3.isFailure()) return failure(((Failure<T3>) o3).cause());
+        if (o1.isFailure()) return failure(((Failure<?>) o1).cause());
+        if (o2.isFailure()) return failure(((Failure<?>) o2).cause());
+        if (o3.isFailure()) return failure(((Failure<?>) o3).cause());
         return success(Tuple.of(
-            ((Success<T1>) o1).value(),
-            ((Success<T2>) o2).value(),
-            ((Success<T3>) o3).value()
+            ((Success<? extends T1>) o1).value(),
+            ((Success<? extends T2>) o2).value(),
+            ((Success<? extends T3>) o3).value()
         ));
     }
 
     /**
      * Combines four {@code Outcome}s into a {@code Tuple4}, fail-fast on the first Failure.
      *
+     * @param o1   the first outcome, must not be null
+     * @param o2   the second outcome, must not be null
+     * @param o3   the third outcome, must not be null
+     * @param o4   the fourth outcome, must not be null
+     * @param <T1> the type of the first value
+     * @param <T2> the type of the second value
+     * @param <T3> the type of the third value
+     * @param <T4> the type of the fourth value
      * @return {@code Success(Tuple4(v1..v4))} if all succeed, or the first {@code Failure}
      *
      * <pre>{@code
@@ -907,26 +924,36 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * }</pre>
      */
     static <T1, T2, T3, T4> Outcome<Tuple4<T1, T2, T3, T4>> zip(
-            Outcome<T1> o1, Outcome<T2> o2, Outcome<T3> o3, Outcome<T4> o4) {
+            Outcome<? extends T1> o1, Outcome<? extends T2> o2, Outcome<? extends T3> o3, Outcome<? extends T4> o4) {
         Objects.requireNonNull(o1, "o1 must not be null");
         Objects.requireNonNull(o2, "o2 must not be null");
         Objects.requireNonNull(o3, "o3 must not be null");
         Objects.requireNonNull(o4, "o4 must not be null");
-        if (o1.isFailure()) return failure(((Failure<T1>) o1).cause());
-        if (o2.isFailure()) return failure(((Failure<T2>) o2).cause());
-        if (o3.isFailure()) return failure(((Failure<T3>) o3).cause());
-        if (o4.isFailure()) return failure(((Failure<T4>) o4).cause());
+        if (o1.isFailure()) return failure(((Failure<?>) o1).cause());
+        if (o2.isFailure()) return failure(((Failure<?>) o2).cause());
+        if (o3.isFailure()) return failure(((Failure<?>) o3).cause());
+        if (o4.isFailure()) return failure(((Failure<?>) o4).cause());
         return success(Tuple.of(
-            ((Success<T1>) o1).value(),
-            ((Success<T2>) o2).value(),
-            ((Success<T3>) o3).value(),
-            ((Success<T4>) o4).value()
+            ((Success<? extends T1>) o1).value(),
+            ((Success<? extends T2>) o2).value(),
+            ((Success<? extends T3>) o3).value(),
+            ((Success<? extends T4>) o4).value()
         ));
     }
 
     /**
      * Combines five {@code Outcome}s into a {@code Tuple5}, fail-fast on the first Failure.
      *
+     * @param o1   the first outcome, must not be null
+     * @param o2   the second outcome, must not be null
+     * @param o3   the third outcome, must not be null
+     * @param o4   the fourth outcome, must not be null
+     * @param o5   the fifth outcome, must not be null
+     * @param <T1> the type of the first value
+     * @param <T2> the type of the second value
+     * @param <T3> the type of the third value
+     * @param <T4> the type of the fourth value
+     * @param <T5> the type of the fifth value
      * @return {@code Success(Tuple5(v1..v5))} if all succeed, or the first {@code Failure}
      *
      * <pre>{@code
@@ -937,29 +964,42 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * }</pre>
      */
     static <T1, T2, T3, T4, T5> Outcome<Tuple5<T1, T2, T3, T4, T5>> zip(
-            Outcome<T1> o1, Outcome<T2> o2, Outcome<T3> o3, Outcome<T4> o4, Outcome<T5> o5) {
+            Outcome<? extends T1> o1, Outcome<? extends T2> o2, Outcome<? extends T3> o3,
+            Outcome<? extends T4> o4, Outcome<? extends T5> o5) {
         Objects.requireNonNull(o1, "o1 must not be null");
         Objects.requireNonNull(o2, "o2 must not be null");
         Objects.requireNonNull(o3, "o3 must not be null");
         Objects.requireNonNull(o4, "o4 must not be null");
         Objects.requireNonNull(o5, "o5 must not be null");
-        if (o1.isFailure()) return failure(((Failure<T1>) o1).cause());
-        if (o2.isFailure()) return failure(((Failure<T2>) o2).cause());
-        if (o3.isFailure()) return failure(((Failure<T3>) o3).cause());
-        if (o4.isFailure()) return failure(((Failure<T4>) o4).cause());
-        if (o5.isFailure()) return failure(((Failure<T5>) o5).cause());
+        if (o1.isFailure()) return failure(((Failure<?>) o1).cause());
+        if (o2.isFailure()) return failure(((Failure<?>) o2).cause());
+        if (o3.isFailure()) return failure(((Failure<?>) o3).cause());
+        if (o4.isFailure()) return failure(((Failure<?>) o4).cause());
+        if (o5.isFailure()) return failure(((Failure<?>) o5).cause());
         return success(Tuple.of(
-            ((Success<T1>) o1).value(),
-            ((Success<T2>) o2).value(),
-            ((Success<T3>) o3).value(),
-            ((Success<T4>) o4).value(),
-            ((Success<T5>) o5).value()
+            ((Success<? extends T1>) o1).value(),
+            ((Success<? extends T2>) o2).value(),
+            ((Success<? extends T3>) o3).value(),
+            ((Success<? extends T4>) o4).value(),
+            ((Success<? extends T5>) o5).value()
         ));
     }
 
     /**
      * Combines six {@code Outcome}s into a {@code Tuple6}, fail-fast on the first Failure.
      *
+     * @param o1   the first outcome, must not be null
+     * @param o2   the second outcome, must not be null
+     * @param o3   the third outcome, must not be null
+     * @param o4   the fourth outcome, must not be null
+     * @param o5   the fifth outcome, must not be null
+     * @param o6   the sixth outcome, must not be null
+     * @param <T1> the type of the first value
+     * @param <T2> the type of the second value
+     * @param <T3> the type of the third value
+     * @param <T4> the type of the fourth value
+     * @param <T5> the type of the fifth value
+     * @param <T6> the type of the sixth value
      * @return {@code Success(Tuple6(v1..v6))} if all succeed, or the first {@code Failure}
      *
      * <pre>{@code
@@ -970,33 +1010,47 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * }</pre>
      */
     static <T1, T2, T3, T4, T5, T6> Outcome<Tuple6<T1, T2, T3, T4, T5, T6>> zip(
-            Outcome<T1> o1, Outcome<T2> o2, Outcome<T3> o3,
-            Outcome<T4> o4, Outcome<T5> o5, Outcome<T6> o6) {
+            Outcome<? extends T1> o1, Outcome<? extends T2> o2, Outcome<? extends T3> o3,
+            Outcome<? extends T4> o4, Outcome<? extends T5> o5, Outcome<? extends T6> o6) {
         Objects.requireNonNull(o1, "o1 must not be null");
         Objects.requireNonNull(o2, "o2 must not be null");
         Objects.requireNonNull(o3, "o3 must not be null");
         Objects.requireNonNull(o4, "o4 must not be null");
         Objects.requireNonNull(o5, "o5 must not be null");
         Objects.requireNonNull(o6, "o6 must not be null");
-        if (o1.isFailure()) return failure(((Failure<T1>) o1).cause());
-        if (o2.isFailure()) return failure(((Failure<T2>) o2).cause());
-        if (o3.isFailure()) return failure(((Failure<T3>) o3).cause());
-        if (o4.isFailure()) return failure(((Failure<T4>) o4).cause());
-        if (o5.isFailure()) return failure(((Failure<T5>) o5).cause());
-        if (o6.isFailure()) return failure(((Failure<T6>) o6).cause());
+        if (o1.isFailure()) return failure(((Failure<?>) o1).cause());
+        if (o2.isFailure()) return failure(((Failure<?>) o2).cause());
+        if (o3.isFailure()) return failure(((Failure<?>) o3).cause());
+        if (o4.isFailure()) return failure(((Failure<?>) o4).cause());
+        if (o5.isFailure()) return failure(((Failure<?>) o5).cause());
+        if (o6.isFailure()) return failure(((Failure<?>) o6).cause());
         return success(Tuple.of(
-            ((Success<T1>) o1).value(),
-            ((Success<T2>) o2).value(),
-            ((Success<T3>) o3).value(),
-            ((Success<T4>) o4).value(),
-            ((Success<T5>) o5).value(),
-            ((Success<T6>) o6).value()
+            ((Success<? extends T1>) o1).value(),
+            ((Success<? extends T2>) o2).value(),
+            ((Success<? extends T3>) o3).value(),
+            ((Success<? extends T4>) o4).value(),
+            ((Success<? extends T5>) o5).value(),
+            ((Success<? extends T6>) o6).value()
         ));
     }
 
     /**
      * Combines seven {@code Outcome}s into a {@code Tuple7}, fail-fast on the first Failure.
      *
+     * @param o1   the first outcome, must not be null
+     * @param o2   the second outcome, must not be null
+     * @param o3   the third outcome, must not be null
+     * @param o4   the fourth outcome, must not be null
+     * @param o5   the fifth outcome, must not be null
+     * @param o6   the sixth outcome, must not be null
+     * @param o7   the seventh outcome, must not be null
+     * @param <T1> the type of the first value
+     * @param <T2> the type of the second value
+     * @param <T3> the type of the third value
+     * @param <T4> the type of the fourth value
+     * @param <T5> the type of the fifth value
+     * @param <T6> the type of the sixth value
+     * @param <T7> the type of the seventh value
      * @return {@code Success(Tuple7(v1..v7))} if all succeed, or the first {@code Failure}
      *
      * <pre>{@code
@@ -1009,8 +1063,8 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * }</pre>
      */
     static <T1, T2, T3, T4, T5, T6, T7> Outcome<Tuple7<T1, T2, T3, T4, T5, T6, T7>> zip(
-            Outcome<T1> o1, Outcome<T2> o2, Outcome<T3> o3, Outcome<T4> o4,
-            Outcome<T5> o5, Outcome<T6> o6, Outcome<T7> o7) {
+            Outcome<? extends T1> o1, Outcome<? extends T2> o2, Outcome<? extends T3> o3, Outcome<? extends T4> o4,
+            Outcome<? extends T5> o5, Outcome<? extends T6> o6, Outcome<? extends T7> o7) {
         Objects.requireNonNull(o1, "o1 must not be null");
         Objects.requireNonNull(o2, "o2 must not be null");
         Objects.requireNonNull(o3, "o3 must not be null");
@@ -1018,27 +1072,43 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
         Objects.requireNonNull(o5, "o5 must not be null");
         Objects.requireNonNull(o6, "o6 must not be null");
         Objects.requireNonNull(o7, "o7 must not be null");
-        if (o1.isFailure()) return failure(((Failure<T1>) o1).cause());
-        if (o2.isFailure()) return failure(((Failure<T2>) o2).cause());
-        if (o3.isFailure()) return failure(((Failure<T3>) o3).cause());
-        if (o4.isFailure()) return failure(((Failure<T4>) o4).cause());
-        if (o5.isFailure()) return failure(((Failure<T5>) o5).cause());
-        if (o6.isFailure()) return failure(((Failure<T6>) o6).cause());
-        if (o7.isFailure()) return failure(((Failure<T7>) o7).cause());
+        if (o1.isFailure()) return failure(((Failure<?>) o1).cause());
+        if (o2.isFailure()) return failure(((Failure<?>) o2).cause());
+        if (o3.isFailure()) return failure(((Failure<?>) o3).cause());
+        if (o4.isFailure()) return failure(((Failure<?>) o4).cause());
+        if (o5.isFailure()) return failure(((Failure<?>) o5).cause());
+        if (o6.isFailure()) return failure(((Failure<?>) o6).cause());
+        if (o7.isFailure()) return failure(((Failure<?>) o7).cause());
         return success(Tuple.of(
-            ((Success<T1>) o1).value(),
-            ((Success<T2>) o2).value(),
-            ((Success<T3>) o3).value(),
-            ((Success<T4>) o4).value(),
-            ((Success<T5>) o5).value(),
-            ((Success<T6>) o6).value(),
-            ((Success<T7>) o7).value()
+            ((Success<? extends T1>) o1).value(),
+            ((Success<? extends T2>) o2).value(),
+            ((Success<? extends T3>) o3).value(),
+            ((Success<? extends T4>) o4).value(),
+            ((Success<? extends T5>) o5).value(),
+            ((Success<? extends T6>) o6).value(),
+            ((Success<? extends T7>) o7).value()
         ));
     }
 
     /**
      * Combines eight {@code Outcome}s into a {@code Tuple8}, fail-fast on the first Failure.
      *
+     * @param o1   the first outcome, must not be null
+     * @param o2   the second outcome, must not be null
+     * @param o3   the third outcome, must not be null
+     * @param o4   the fourth outcome, must not be null
+     * @param o5   the fifth outcome, must not be null
+     * @param o6   the sixth outcome, must not be null
+     * @param o7   the seventh outcome, must not be null
+     * @param o8   the eighth outcome, must not be null
+     * @param <T1> the type of the first value
+     * @param <T2> the type of the second value
+     * @param <T3> the type of the third value
+     * @param <T4> the type of the fourth value
+     * @param <T5> the type of the fifth value
+     * @param <T6> the type of the sixth value
+     * @param <T7> the type of the seventh value
+     * @param <T8> the type of the eighth value
      * @return {@code Success(Tuple8(v1..v8))} if all succeed, or the first {@code Failure}
      *
      * <pre>{@code
@@ -1051,8 +1121,8 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * }</pre>
      */
     static <T1, T2, T3, T4, T5, T6, T7, T8> Outcome<Tuple8<T1, T2, T3, T4, T5, T6, T7, T8>> zip(
-            Outcome<T1> o1, Outcome<T2> o2, Outcome<T3> o3, Outcome<T4> o4,
-            Outcome<T5> o5, Outcome<T6> o6, Outcome<T7> o7, Outcome<T8> o8) {
+            Outcome<? extends T1> o1, Outcome<? extends T2> o2, Outcome<? extends T3> o3, Outcome<? extends T4> o4,
+            Outcome<? extends T5> o5, Outcome<? extends T6> o6, Outcome<? extends T7> o7, Outcome<? extends T8> o8) {
         Objects.requireNonNull(o1, "o1 must not be null");
         Objects.requireNonNull(o2, "o2 must not be null");
         Objects.requireNonNull(o3, "o3 must not be null");
@@ -1061,23 +1131,23 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
         Objects.requireNonNull(o6, "o6 must not be null");
         Objects.requireNonNull(o7, "o7 must not be null");
         Objects.requireNonNull(o8, "o8 must not be null");
-        if (o1.isFailure()) return failure(((Failure<T1>) o1).cause());
-        if (o2.isFailure()) return failure(((Failure<T2>) o2).cause());
-        if (o3.isFailure()) return failure(((Failure<T3>) o3).cause());
-        if (o4.isFailure()) return failure(((Failure<T4>) o4).cause());
-        if (o5.isFailure()) return failure(((Failure<T5>) o5).cause());
-        if (o6.isFailure()) return failure(((Failure<T6>) o6).cause());
-        if (o7.isFailure()) return failure(((Failure<T7>) o7).cause());
-        if (o8.isFailure()) return failure(((Failure<T8>) o8).cause());
+        if (o1.isFailure()) return failure(((Failure<?>) o1).cause());
+        if (o2.isFailure()) return failure(((Failure<?>) o2).cause());
+        if (o3.isFailure()) return failure(((Failure<?>) o3).cause());
+        if (o4.isFailure()) return failure(((Failure<?>) o4).cause());
+        if (o5.isFailure()) return failure(((Failure<?>) o5).cause());
+        if (o6.isFailure()) return failure(((Failure<?>) o6).cause());
+        if (o7.isFailure()) return failure(((Failure<?>) o7).cause());
+        if (o8.isFailure()) return failure(((Failure<?>) o8).cause());
         return success(Tuple.of(
-            ((Success<T1>) o1).value(),
-            ((Success<T2>) o2).value(),
-            ((Success<T3>) o3).value(),
-            ((Success<T4>) o4).value(),
-            ((Success<T5>) o5).value(),
-            ((Success<T6>) o6).value(),
-            ((Success<T7>) o7).value(),
-            ((Success<T8>) o8).value()
+            ((Success<? extends T1>) o1).value(),
+            ((Success<? extends T2>) o2).value(),
+            ((Success<? extends T3>) o3).value(),
+            ((Success<? extends T4>) o4).value(),
+            ((Success<? extends T5>) o5).value(),
+            ((Success<? extends T6>) o6).value(),
+            ((Success<? extends T7>) o7).value(),
+            ((Success<? extends T8>) o8).value()
         ));
     }
 
@@ -1094,6 +1164,8 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * // Failure("bad") — fail-fast
      * }</pre>
      *
+     * @param outcomes the outcomes to sequence, must not be null or contain null
+     * @param <T>      the type of the success values
      * @return {@code Success(Seq<T>)} if all succeed, or the first {@code Failure}
      */
     static <T> Outcome<Seq<T>> sequence(Iterable<? extends Outcome<? extends T>> outcomes) {
@@ -1125,6 +1197,12 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      *     s -> Outcome.of(() -> Integer.parseInt(s)));
      * // Failure(Cause.of(NumberFormatException)) — fail-fast
      * }</pre>
+     *
+     * @param elements the elements to traverse, must not be null
+     * @param mapper   the function mapping each element to an {@code Outcome}, must not be null
+     * @param <A>      the type of the input elements
+     * @param <T>      the type of the success values
+     * @return {@code Success(Seq<T>)} if all succeed, or the first {@code Failure}
      */
     @SuppressWarnings("java:S1181")
     static <A, T> Outcome<Seq<T>> traverse(
@@ -1165,43 +1243,62 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * // Failure(CompositeCause["bad1", "bad2"]) — both errors collected
      * }</pre>
      *
+     * @param o1   the first outcome, must not be null
+     * @param o2   the second outcome, must not be null
+     * @param <T1> the type of the first value
+     * @param <T2> the type of the second value
      * @return {@code Success(Tuple2(v1, v2))} if both succeed, or {@code Failure(CompositeCause)} with all errors
      */
-    static <T1, T2> Outcome<Tuple2<T1, T2>> zipAccumulating(Outcome<T1> o1, Outcome<T2> o2) {
+    static <T1, T2> Outcome<Tuple2<T1, T2>> zipAccumulating(
+            Outcome<? extends T1> o1, Outcome<? extends T2> o2) {
         Objects.requireNonNull(o1, "o1 must not be null");
         Objects.requireNonNull(o2, "o2 must not be null");
         ArrayList<Cause> errors = new ArrayList<>();
-        if (o1.isFailure()) errors.add(((Failure<T1>) o1).cause());
-        if (o2.isFailure()) errors.add(((Failure<T2>) o2).cause());
+        if (o1.isFailure()) errors.add(((Failure<?>) o1).cause());
+        if (o2.isFailure()) errors.add(((Failure<?>) o2).cause());
         if (!errors.isEmpty()) return failure(Cause.all(errors));
-        return success(Tuple.of(((Success<T1>) o1).value(), ((Success<T2>) o2).value()));
+        return success(Tuple.of(((Success<? extends T1>) o1).value(), ((Success<? extends T2>) o2).value()));
     }
 
     /**
      * Combines three {@code Outcome}s into a {@code Tuple3}, accumulating ALL errors.
      *
+     * @param o1   the first outcome, must not be null
+     * @param o2   the second outcome, must not be null
+     * @param o3   the third outcome, must not be null
+     * @param <T1> the type of the first value
+     * @param <T2> the type of the second value
+     * @param <T3> the type of the third value
      * @return {@code Success(Tuple3(v1, v2, v3))} if all succeed, or {@code Failure(CompositeCause)} with all errors
      */
     static <T1, T2, T3> Outcome<Tuple3<T1, T2, T3>> zipAccumulating(
-            Outcome<T1> o1, Outcome<T2> o2, Outcome<T3> o3) {
+            Outcome<? extends T1> o1, Outcome<? extends T2> o2, Outcome<? extends T3> o3) {
         Objects.requireNonNull(o1, "o1 must not be null");
         Objects.requireNonNull(o2, "o2 must not be null");
         Objects.requireNonNull(o3, "o3 must not be null");
         ArrayList<Cause> errors = new ArrayList<>();
-        if (o1.isFailure()) errors.add(((Failure<T1>) o1).cause());
-        if (o2.isFailure()) errors.add(((Failure<T2>) o2).cause());
-        if (o3.isFailure()) errors.add(((Failure<T3>) o3).cause());
+        if (o1.isFailure()) errors.add(((Failure<?>) o1).cause());
+        if (o2.isFailure()) errors.add(((Failure<?>) o2).cause());
+        if (o3.isFailure()) errors.add(((Failure<?>) o3).cause());
         if (!errors.isEmpty()) return failure(Cause.all(errors));
         return success(Tuple.of(
-            ((Success<T1>) o1).value(),
-            ((Success<T2>) o2).value(),
-            ((Success<T3>) o3).value()
+            ((Success<? extends T1>) o1).value(),
+            ((Success<? extends T2>) o2).value(),
+            ((Success<? extends T3>) o3).value()
         ));
     }
 
     /**
      * Combines four {@code Outcome}s into a {@code Tuple4}, accumulating ALL errors.
      *
+     * @param o1   the first outcome, must not be null
+     * @param o2   the second outcome, must not be null
+     * @param o3   the third outcome, must not be null
+     * @param o4   the fourth outcome, must not be null
+     * @param <T1> the type of the first value
+     * @param <T2> the type of the second value
+     * @param <T3> the type of the third value
+     * @param <T4> the type of the fourth value
      * @return {@code Success(Tuple4(v1..v4))} if all succeed, or {@code Failure(CompositeCause)} with all errors
      *
      * <pre>{@code
@@ -1212,28 +1309,38 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * }</pre>
      */
     static <T1, T2, T3, T4> Outcome<Tuple4<T1, T2, T3, T4>> zipAccumulating(
-            Outcome<T1> o1, Outcome<T2> o2, Outcome<T3> o3, Outcome<T4> o4) {
+            Outcome<? extends T1> o1, Outcome<? extends T2> o2, Outcome<? extends T3> o3, Outcome<? extends T4> o4) {
         Objects.requireNonNull(o1, "o1 must not be null");
         Objects.requireNonNull(o2, "o2 must not be null");
         Objects.requireNonNull(o3, "o3 must not be null");
         Objects.requireNonNull(o4, "o4 must not be null");
         ArrayList<Cause> errors = new ArrayList<>();
-        if (o1.isFailure()) errors.add(((Failure<T1>) o1).cause());
-        if (o2.isFailure()) errors.add(((Failure<T2>) o2).cause());
-        if (o3.isFailure()) errors.add(((Failure<T3>) o3).cause());
-        if (o4.isFailure()) errors.add(((Failure<T4>) o4).cause());
+        if (o1.isFailure()) errors.add(((Failure<?>) o1).cause());
+        if (o2.isFailure()) errors.add(((Failure<?>) o2).cause());
+        if (o3.isFailure()) errors.add(((Failure<?>) o3).cause());
+        if (o4.isFailure()) errors.add(((Failure<?>) o4).cause());
         if (!errors.isEmpty()) return failure(Cause.all(errors));
         return success(Tuple.of(
-            ((Success<T1>) o1).value(),
-            ((Success<T2>) o2).value(),
-            ((Success<T3>) o3).value(),
-            ((Success<T4>) o4).value()
+            ((Success<? extends T1>) o1).value(),
+            ((Success<? extends T2>) o2).value(),
+            ((Success<? extends T3>) o3).value(),
+            ((Success<? extends T4>) o4).value()
         ));
     }
 
     /**
      * Combines five {@code Outcome}s into a {@code Tuple5}, accumulating ALL errors.
      *
+     * @param o1   the first outcome, must not be null
+     * @param o2   the second outcome, must not be null
+     * @param o3   the third outcome, must not be null
+     * @param o4   the fourth outcome, must not be null
+     * @param o5   the fifth outcome, must not be null
+     * @param <T1> the type of the first value
+     * @param <T2> the type of the second value
+     * @param <T3> the type of the third value
+     * @param <T4> the type of the fourth value
+     * @param <T5> the type of the fifth value
      * @return {@code Success(Tuple5(v1..v5))} if all succeed, or {@code Failure(CompositeCause)} with all errors
      *
      * <pre>{@code
@@ -1245,31 +1352,44 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * }</pre>
      */
     static <T1, T2, T3, T4, T5> Outcome<Tuple5<T1, T2, T3, T4, T5>> zipAccumulating(
-            Outcome<T1> o1, Outcome<T2> o2, Outcome<T3> o3, Outcome<T4> o4, Outcome<T5> o5) {
+            Outcome<? extends T1> o1, Outcome<? extends T2> o2, Outcome<? extends T3> o3,
+            Outcome<? extends T4> o4, Outcome<? extends T5> o5) {
         Objects.requireNonNull(o1, "o1 must not be null");
         Objects.requireNonNull(o2, "o2 must not be null");
         Objects.requireNonNull(o3, "o3 must not be null");
         Objects.requireNonNull(o4, "o4 must not be null");
         Objects.requireNonNull(o5, "o5 must not be null");
         ArrayList<Cause> errors = new ArrayList<>();
-        if (o1.isFailure()) errors.add(((Failure<T1>) o1).cause());
-        if (o2.isFailure()) errors.add(((Failure<T2>) o2).cause());
-        if (o3.isFailure()) errors.add(((Failure<T3>) o3).cause());
-        if (o4.isFailure()) errors.add(((Failure<T4>) o4).cause());
-        if (o5.isFailure()) errors.add(((Failure<T5>) o5).cause());
+        if (o1.isFailure()) errors.add(((Failure<?>) o1).cause());
+        if (o2.isFailure()) errors.add(((Failure<?>) o2).cause());
+        if (o3.isFailure()) errors.add(((Failure<?>) o3).cause());
+        if (o4.isFailure()) errors.add(((Failure<?>) o4).cause());
+        if (o5.isFailure()) errors.add(((Failure<?>) o5).cause());
         if (!errors.isEmpty()) return failure(Cause.all(errors));
         return success(Tuple.of(
-            ((Success<T1>) o1).value(),
-            ((Success<T2>) o2).value(),
-            ((Success<T3>) o3).value(),
-            ((Success<T4>) o4).value(),
-            ((Success<T5>) o5).value()
+            ((Success<? extends T1>) o1).value(),
+            ((Success<? extends T2>) o2).value(),
+            ((Success<? extends T3>) o3).value(),
+            ((Success<? extends T4>) o4).value(),
+            ((Success<? extends T5>) o5).value()
         ));
     }
 
     /**
      * Combines six {@code Outcome}s into a {@code Tuple6}, accumulating ALL errors.
      *
+     * @param o1   the first outcome, must not be null
+     * @param o2   the second outcome, must not be null
+     * @param o3   the third outcome, must not be null
+     * @param o4   the fourth outcome, must not be null
+     * @param o5   the fifth outcome, must not be null
+     * @param o6   the sixth outcome, must not be null
+     * @param <T1> the type of the first value
+     * @param <T2> the type of the second value
+     * @param <T3> the type of the third value
+     * @param <T4> the type of the fourth value
+     * @param <T5> the type of the fifth value
+     * @param <T6> the type of the sixth value
      * @return {@code Success(Tuple6(v1..v6))} if all succeed, or {@code Failure(CompositeCause)} with all errors
      *
      * <pre>{@code
@@ -1281,8 +1401,8 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * }</pre>
      */
     static <T1, T2, T3, T4, T5, T6> Outcome<Tuple6<T1, T2, T3, T4, T5, T6>> zipAccumulating(
-            Outcome<T1> o1, Outcome<T2> o2, Outcome<T3> o3, Outcome<T4> o4, Outcome<T5> o5,
-            Outcome<T6> o6) {
+            Outcome<? extends T1> o1, Outcome<? extends T2> o2, Outcome<? extends T3> o3,
+            Outcome<? extends T4> o4, Outcome<? extends T5> o5, Outcome<? extends T6> o6) {
         Objects.requireNonNull(o1, "o1 must not be null");
         Objects.requireNonNull(o2, "o2 must not be null");
         Objects.requireNonNull(o3, "o3 must not be null");
@@ -1290,26 +1410,40 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
         Objects.requireNonNull(o5, "o5 must not be null");
         Objects.requireNonNull(o6, "o6 must not be null");
         ArrayList<Cause> errors = new ArrayList<>();
-        if (o1.isFailure()) errors.add(((Failure<T1>) o1).cause());
-        if (o2.isFailure()) errors.add(((Failure<T2>) o2).cause());
-        if (o3.isFailure()) errors.add(((Failure<T3>) o3).cause());
-        if (o4.isFailure()) errors.add(((Failure<T4>) o4).cause());
-        if (o5.isFailure()) errors.add(((Failure<T5>) o5).cause());
-        if (o6.isFailure()) errors.add(((Failure<T6>) o6).cause());
+        if (o1.isFailure()) errors.add(((Failure<?>) o1).cause());
+        if (o2.isFailure()) errors.add(((Failure<?>) o2).cause());
+        if (o3.isFailure()) errors.add(((Failure<?>) o3).cause());
+        if (o4.isFailure()) errors.add(((Failure<?>) o4).cause());
+        if (o5.isFailure()) errors.add(((Failure<?>) o5).cause());
+        if (o6.isFailure()) errors.add(((Failure<?>) o6).cause());
         if (!errors.isEmpty()) return failure(Cause.all(errors));
         return success(Tuple.of(
-            ((Success<T1>) o1).value(),
-            ((Success<T2>) o2).value(),
-            ((Success<T3>) o3).value(),
-            ((Success<T4>) o4).value(),
-            ((Success<T5>) o5).value(),
-            ((Success<T6>) o6).value()
+            ((Success<? extends T1>) o1).value(),
+            ((Success<? extends T2>) o2).value(),
+            ((Success<? extends T3>) o3).value(),
+            ((Success<? extends T4>) o4).value(),
+            ((Success<? extends T5>) o5).value(),
+            ((Success<? extends T6>) o6).value()
         ));
     }
 
     /**
      * Combines seven {@code Outcome}s into a {@code Tuple7}, accumulating ALL errors.
      *
+     * @param o1   the first outcome, must not be null
+     * @param o2   the second outcome, must not be null
+     * @param o3   the third outcome, must not be null
+     * @param o4   the fourth outcome, must not be null
+     * @param o5   the fifth outcome, must not be null
+     * @param o6   the sixth outcome, must not be null
+     * @param o7   the seventh outcome, must not be null
+     * @param <T1> the type of the first value
+     * @param <T2> the type of the second value
+     * @param <T3> the type of the third value
+     * @param <T4> the type of the fourth value
+     * @param <T5> the type of the fifth value
+     * @param <T6> the type of the sixth value
+     * @param <T7> the type of the seventh value
      * @return {@code Success(Tuple7(v1..v7))} if all succeed, or {@code Failure(CompositeCause)} with all errors
      *
      * <pre>{@code
@@ -1322,8 +1456,8 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * }</pre>
      */
     static <T1, T2, T3, T4, T5, T6, T7> Outcome<Tuple7<T1, T2, T3, T4, T5, T6, T7>> zipAccumulating(
-            Outcome<T1> o1, Outcome<T2> o2, Outcome<T3> o3, Outcome<T4> o4, Outcome<T5> o5,
-            Outcome<T6> o6, Outcome<T7> o7) {
+            Outcome<? extends T1> o1, Outcome<? extends T2> o2, Outcome<? extends T3> o3, Outcome<? extends T4> o4,
+            Outcome<? extends T5> o5, Outcome<? extends T6> o6, Outcome<? extends T7> o7) {
         Objects.requireNonNull(o1, "o1 must not be null");
         Objects.requireNonNull(o2, "o2 must not be null");
         Objects.requireNonNull(o3, "o3 must not be null");
@@ -1332,28 +1466,44 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
         Objects.requireNonNull(o6, "o6 must not be null");
         Objects.requireNonNull(o7, "o7 must not be null");
         ArrayList<Cause> errors = new ArrayList<>();
-        if (o1.isFailure()) errors.add(((Failure<T1>) o1).cause());
-        if (o2.isFailure()) errors.add(((Failure<T2>) o2).cause());
-        if (o3.isFailure()) errors.add(((Failure<T3>) o3).cause());
-        if (o4.isFailure()) errors.add(((Failure<T4>) o4).cause());
-        if (o5.isFailure()) errors.add(((Failure<T5>) o5).cause());
-        if (o6.isFailure()) errors.add(((Failure<T6>) o6).cause());
-        if (o7.isFailure()) errors.add(((Failure<T7>) o7).cause());
+        if (o1.isFailure()) errors.add(((Failure<?>) o1).cause());
+        if (o2.isFailure()) errors.add(((Failure<?>) o2).cause());
+        if (o3.isFailure()) errors.add(((Failure<?>) o3).cause());
+        if (o4.isFailure()) errors.add(((Failure<?>) o4).cause());
+        if (o5.isFailure()) errors.add(((Failure<?>) o5).cause());
+        if (o6.isFailure()) errors.add(((Failure<?>) o6).cause());
+        if (o7.isFailure()) errors.add(((Failure<?>) o7).cause());
         if (!errors.isEmpty()) return failure(Cause.all(errors));
         return success(Tuple.of(
-            ((Success<T1>) o1).value(),
-            ((Success<T2>) o2).value(),
-            ((Success<T3>) o3).value(),
-            ((Success<T4>) o4).value(),
-            ((Success<T5>) o5).value(),
-            ((Success<T6>) o6).value(),
-            ((Success<T7>) o7).value()
+            ((Success<? extends T1>) o1).value(),
+            ((Success<? extends T2>) o2).value(),
+            ((Success<? extends T3>) o3).value(),
+            ((Success<? extends T4>) o4).value(),
+            ((Success<? extends T5>) o5).value(),
+            ((Success<? extends T6>) o6).value(),
+            ((Success<? extends T7>) o7).value()
         ));
     }
 
     /**
      * Combines eight {@code Outcome}s into a {@code Tuple8}, accumulating ALL errors.
      *
+     * @param o1   the first outcome, must not be null
+     * @param o2   the second outcome, must not be null
+     * @param o3   the third outcome, must not be null
+     * @param o4   the fourth outcome, must not be null
+     * @param o5   the fifth outcome, must not be null
+     * @param o6   the sixth outcome, must not be null
+     * @param o7   the seventh outcome, must not be null
+     * @param o8   the eighth outcome, must not be null
+     * @param <T1> the type of the first value
+     * @param <T2> the type of the second value
+     * @param <T3> the type of the third value
+     * @param <T4> the type of the fourth value
+     * @param <T5> the type of the fifth value
+     * @param <T6> the type of the sixth value
+     * @param <T7> the type of the seventh value
+     * @param <T8> the type of the eighth value
      * @return {@code Success(Tuple8(v1..v8))} if all succeed, or {@code Failure(CompositeCause)} with all errors
      *
      * <pre>{@code
@@ -1366,8 +1516,8 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * }</pre>
      */
     static <T1, T2, T3, T4, T5, T6, T7, T8> Outcome<Tuple8<T1, T2, T3, T4, T5, T6, T7, T8>> zipAccumulating(
-            Outcome<T1> o1, Outcome<T2> o2, Outcome<T3> o3, Outcome<T4> o4, Outcome<T5> o5,
-            Outcome<T6> o6, Outcome<T7> o7, Outcome<T8> o8) {
+            Outcome<? extends T1> o1, Outcome<? extends T2> o2, Outcome<? extends T3> o3, Outcome<? extends T4> o4,
+            Outcome<? extends T5> o5, Outcome<? extends T6> o6, Outcome<? extends T7> o7, Outcome<? extends T8> o8) {
         Objects.requireNonNull(o1, "o1 must not be null");
         Objects.requireNonNull(o2, "o2 must not be null");
         Objects.requireNonNull(o3, "o3 must not be null");
@@ -1377,24 +1527,24 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
         Objects.requireNonNull(o7, "o7 must not be null");
         Objects.requireNonNull(o8, "o8 must not be null");
         ArrayList<Cause> errors = new ArrayList<>();
-        if (o1.isFailure()) errors.add(((Failure<T1>) o1).cause());
-        if (o2.isFailure()) errors.add(((Failure<T2>) o2).cause());
-        if (o3.isFailure()) errors.add(((Failure<T3>) o3).cause());
-        if (o4.isFailure()) errors.add(((Failure<T4>) o4).cause());
-        if (o5.isFailure()) errors.add(((Failure<T5>) o5).cause());
-        if (o6.isFailure()) errors.add(((Failure<T6>) o6).cause());
-        if (o7.isFailure()) errors.add(((Failure<T7>) o7).cause());
-        if (o8.isFailure()) errors.add(((Failure<T8>) o8).cause());
+        if (o1.isFailure()) errors.add(((Failure<?>) o1).cause());
+        if (o2.isFailure()) errors.add(((Failure<?>) o2).cause());
+        if (o3.isFailure()) errors.add(((Failure<?>) o3).cause());
+        if (o4.isFailure()) errors.add(((Failure<?>) o4).cause());
+        if (o5.isFailure()) errors.add(((Failure<?>) o5).cause());
+        if (o6.isFailure()) errors.add(((Failure<?>) o6).cause());
+        if (o7.isFailure()) errors.add(((Failure<?>) o7).cause());
+        if (o8.isFailure()) errors.add(((Failure<?>) o8).cause());
         if (!errors.isEmpty()) return failure(Cause.all(errors));
         return success(Tuple.of(
-            ((Success<T1>) o1).value(),
-            ((Success<T2>) o2).value(),
-            ((Success<T3>) o3).value(),
-            ((Success<T4>) o4).value(),
-            ((Success<T5>) o5).value(),
-            ((Success<T6>) o6).value(),
-            ((Success<T7>) o7).value(),
-            ((Success<T8>) o8).value()
+            ((Success<? extends T1>) o1).value(),
+            ((Success<? extends T2>) o2).value(),
+            ((Success<? extends T3>) o3).value(),
+            ((Success<? extends T4>) o4).value(),
+            ((Success<? extends T5>) o5).value(),
+            ((Success<? extends T6>) o6).value(),
+            ((Success<? extends T7>) o7).value(),
+            ((Success<? extends T8>) o8).value()
         ));
     }
 
@@ -1414,6 +1564,8 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * // Failure(CompositeCause["e1", "e2"]) — all errors collected
      * }</pre>
      *
+     * @param outcomes the outcomes to sequence, must not be null or contain null
+     * @param <T>      the type of the success values
      * @return {@code Success(Seq<T>)} if all succeed, or {@code Failure(CompositeCause)} with all errors
      */
     static <T> Outcome<Seq<T>> sequenceAccumulating(Iterable<? extends Outcome<? extends T>> outcomes) {

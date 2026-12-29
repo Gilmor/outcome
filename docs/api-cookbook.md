@@ -1185,6 +1185,16 @@ Outcome<Seq<Integer>> fail = Outcome.traverse(
 assert fail.isFailure(); // fails on "bad"
 ```
 
+**Edge case — a mapper that throws or returns null gives a Failure too:**
+```java
+Outcome<Seq<Integer>> fail = Outcome.traverse(
+    List.of("1", "2"),
+    s -> (Outcome<Integer>) null
+);
+Cause cause = fail.causeOption().get();
+assert cause.exception().get() instanceof NullPointerException;
+```
+
 ---
 
 ### `zipAccumulating`
@@ -1242,7 +1252,7 @@ assert fail.isFailure();
 
 ### `traverseAccumulating`
 
-Applies a mapper to each element and accumulates all errors.
+Applies a mapper to each element and accumulates all errors in the order of the elements. An element whose mapper throws or returns null counts as failed; the others are still mapped.
 
 **Success path:**
 ```java
@@ -1352,6 +1362,8 @@ Cause cause = ao.join().causeOption().get();
 assert cause.exception().get() instanceof CancellationException;
 ```
 
+> The source is left alone also when it is a subclass of `CompletableFuture`, such as the futures of `java.net.http.HttpClient`: cancelling a copy from `toCompletableFuture()` or a stage from `toCompletionStage()` does not reach it.
+
 ---
 
 ### `of(CompletableFuture, Function)`
@@ -1429,7 +1441,7 @@ assert numbers.join().get().equals(42);
 
 ---
 
-### `supply(Supplier, Executor)`
+### `supply(CheckedSupplier, Executor)`
 
 Runs a supplier on the given executor. Result is captured as Success; exceptions as Failure.
 
@@ -1451,11 +1463,18 @@ AsyncOutcome<String> ao = AsyncOutcome.supply(() -> {
 assert ao.join().isFailure();
 ```
 
-**Edge case — a checked exception needs a `CheckedSupplier`, which is a `Supplier`:**
+**Edge case — the supplier may throw a checked exception:**
 ```java
-Outcome.CheckedSupplier<String> read = () -> java.nio.file.Files.readString(java.nio.file.Path.of("missing.txt"));
-AsyncOutcome<String> ao = AsyncOutcome.supply(read, pool);
+AsyncOutcome<String> ao = AsyncOutcome.supply(
+    () -> java.nio.file.Files.readString(java.nio.file.Path.of("missing.txt")), pool);
 assert ao.join().isFailure(); // holds the IOException
+```
+
+**Edge case — a variable of the JDK type `Supplier` is passed as a method reference:**
+```java
+java.util.function.Supplier<String> load = () -> "computed";
+AsyncOutcome<String> ao = AsyncOutcome.supply(load::get, pool);
+assert ao.join().get().equals("computed");
 ```
 
 **Edge case — a rejected task is a Failure, nothing is thrown to the caller:**
@@ -1469,9 +1488,9 @@ assert cause.exception().get() instanceof RejectedExecutionException;
 
 ---
 
-### `supplyOutcome(Supplier, Executor)`
+### `supplyOutcome(CheckedSupplier, Executor)`
 
-Runs a supplier returning Outcome on the given executor.
+Runs a supplier returning Outcome on the given executor. An exception of the supplier, a checked one included, and a null Outcome become a Failure.
 
 **Success path:**
 ```java
@@ -2210,7 +2229,7 @@ assert errors.causes().size() == 2;
 
 ### `sequenceAccumulating`
 
-Sequences a collection in parallel, accumulating all errors.
+Sequences a collection in parallel, accumulating all errors in the order of the inputs.
 
 **Success path:**
 ```java
@@ -2236,7 +2255,7 @@ assert result.isFailure();
 
 ### `traverseAccumulating`
 
-Applies a mapper producing AsyncOutcomes, runs in parallel, accumulates all errors.
+Applies a mapper producing AsyncOutcomes, runs in parallel, accumulates all errors in the order of the elements. An element whose mapper throws or returns null counts as failed; the others are still started.
 
 **Success path:**
 ```java
@@ -2262,7 +2281,7 @@ assert result.isFailure();
 
 ### `firstSuccess`
 
-Returns the first AsyncOutcome that resolves to Success. If all fail, returns accumulated causes.
+Returns the first AsyncOutcome that resolves to Success. If all fail, returns the accumulated causes in the order of the inputs.
 
 **Success path:**
 ```java
@@ -2322,7 +2341,7 @@ AsyncOutcome<String> first = AsyncOutcome.any(
     AsyncOutcome.success("fast"),
     AsyncOutcome.success("slow")
 );
-assert first.join().isSuccess(); // whichever completes first
+assert first.join().get().equals("fast"); // both have already completed: the leftmost wins
 ```
 
 **Failure path — failure completes first:**
@@ -2331,5 +2350,5 @@ AsyncOutcome<String> first = AsyncOutcome.any(
     AsyncOutcome.failure(Cause.of("instant fail")),
     AsyncOutcome.success("slow")
 );
-// result depends on which completes first — could be Failure
+assert first.join().isFailure(); // both have already completed: the leftmost wins
 ```

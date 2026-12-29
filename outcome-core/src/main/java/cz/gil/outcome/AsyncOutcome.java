@@ -23,7 +23,7 @@ import io.vavr.collection.Seq;
  * {@code CompletableFuture} <em>never completes exceptionally</em> and never with null — an
  * exception from a user-supplied lambda, a failed or cancelled source future, a task rejected by
  * an executor and a null where an outcome or a future was expected are all captured as a
- * {@code Failure} (NFR10).
+ * {@code Failure}.
  *
  * <h2>Explicit Executor Model</h2>
  *
@@ -263,7 +263,7 @@ public final class AsyncOutcome<T> {
      *
      * <p>Normal completion maps to {@code Success(value)}; exceptional completion maps to
      * {@code Failure(Cause.of(throwable))}. The resulting internal CF never completes
-     * exceptionally — the CF invariant (NFR10) is preserved.
+     * exceptionally.
      *
      * <p>{@code CompletionException} and {@code ExecutionException} wrappers are removed first, so
      * the cause holds the original exception; a {@link CauseException} gives back the {@link Cause}
@@ -540,7 +540,7 @@ public final class AsyncOutcome<T> {
      *
      * <p>Short-circuits on {@code Failure} — the mapper is not invoked and the original cause
      * is propagated. Exceptions thrown by the mapper are captured as
-     * {@code Failure(Cause.of(throwable))} (NFR10).
+     * {@code Failure(Cause.of(throwable))}.
      *
      * @param mapper the function to apply to the success value (must not be null)
      * @param <U> the type of the mapped value
@@ -574,7 +574,7 @@ public final class AsyncOutcome<T> {
      *
      * <p>The mapper runs on the specified executor, not the thread that completed the previous
      * stage. Short-circuits on {@code Failure}. Exceptions captured as
-     * {@code Failure(Cause.of(throwable))} (NFR10).
+     * {@code Failure(Cause.of(throwable))}.
      *
      * @param mapper the function to apply to the success value (must not be null)
      * @param executor the executor to run the mapper on (must not be null);
@@ -609,7 +609,7 @@ public final class AsyncOutcome<T> {
      *
      * <p>Short-circuits on {@code Failure}. The raw CF returned by the mapper is wrapped via
      * {@link AsyncOutcome#of(CompletableFuture)} — exceptional completion of the CF is captured
-     * as {@code Failure(Cause.of(throwable))} (NFR10).
+     * as {@code Failure(Cause.of(throwable))}.
      *
      * <p>Use this when the transformation returns a {@code CompletableFuture<U>}. If the
      * transformation returns an {@code AsyncOutcome<U>}, use {@link #flatMapAsync} instead.
@@ -650,8 +650,8 @@ public final class AsyncOutcome<T> {
      * {@code executor} if this is a {@code Success}.
      *
      * <p>The mapper is invoked on the specified executor. Short-circuits on {@code Failure}.
-     * The raw CF returned by the mapper is wrapped via {@link AsyncOutcome#of(CompletableFuture)}
-     * to preserve the CF invariant (NFR10).
+     * The raw CF returned by the mapper is wrapped via {@link AsyncOutcome#of(CompletableFuture)}:
+     * its exceptional completion is captured as {@code Failure(Cause.of(throwable))}.
      *
      * @param mapper the function returning a {@code CompletableFuture<U>} (must not be null)
      * @param executor the executor to run the mapper on (must not be null);
@@ -688,8 +688,7 @@ public final class AsyncOutcome<T> {
      * {@code Success}, flattening the result.
      *
      * <p>Short-circuits on {@code Failure} — the mapper is not invoked. Delegates to
-     * {@link Outcome#flatMap}. Exceptions captured as {@code Failure(Cause.of(throwable))}
-     * (NFR10).
+     * {@link Outcome#flatMap}. Exceptions captured as {@code Failure(Cause.of(throwable))}.
      *
      * <p>Use this when the mapper returns a synchronous {@code Outcome<U>}. If the mapper
      * returns an {@code AsyncOutcome<U>}, use {@link #flatMapAsync} instead.
@@ -726,7 +725,7 @@ public final class AsyncOutcome<T> {
      * is a {@code Success}, flattening the result.
      *
      * <p>The mapper is invoked on the specified executor. Short-circuits on {@code Failure}.
-     * Exceptions captured as {@code Failure(Cause.of(throwable))} (NFR10).
+     * Exceptions captured as {@code Failure(Cause.of(throwable))}.
      *
      * @param mapper the function returning an {@code Outcome<U>} (must not be null)
      * @param executor the executor to run the mapper on (must not be null);
@@ -763,7 +762,7 @@ public final class AsyncOutcome<T> {
      *
      * <p>Short-circuits on {@code Failure}. This is the primary chaining operation when the
      * transformation itself is asynchronous. Exceptions captured as
-     * {@code Failure(Cause.of(throwable))} (NFR10).
+     * {@code Failure(Cause.of(throwable))}.
      *
      * <p>Use this when the mapper returns an {@code AsyncOutcome<U>}. If the mapper returns a
      * synchronous {@code Outcome<U>}, use {@link #flatMap} instead. If it returns a raw
@@ -805,7 +804,7 @@ public final class AsyncOutcome<T> {
      * this is a {@code Success}, flattening the result.
      *
      * <p>The mapper is invoked on the specified executor. Short-circuits on {@code Failure}.
-     * Exceptions captured as {@code Failure(Cause.of(throwable))} (NFR10).
+     * Exceptions captured as {@code Failure(Cause.of(throwable))}.
      *
      * @param mapper the function returning an {@code AsyncOutcome<U>} (must not be null)
      * @param executor the executor to run the mapper on (must not be null);
@@ -1001,7 +1000,7 @@ public final class AsyncOutcome<T> {
      * Returns a new {@code AsyncOutcome<T>} that resolves to {@code Failure(timeoutCause)} if the
      * underlying computation does not complete within {@code duration}.
      *
-     * <p>The original computation is <em>not</em> cancelled (FR25) — only the returned copy
+     * <p>The original computation is <em>not</em> cancelled — only the returned copy
      * times out. If the computation completes before the deadline, the result is preserved.
      *
      * <p>The timeout completes the returned {@code AsyncOutcome} on the JDK's shared
@@ -1827,7 +1826,7 @@ public final class AsyncOutcome<T> {
      *
      * <p>This is a <em>lossless</em> conversion — the full {@code Outcome<T>} (including
      * the {@link Cause} on failure) is preserved in the future's result type. The CF never
-     * completes exceptionally by itself (NFR10).
+     * completes exceptionally by itself.
      *
      * <p>Every call returns an independent copy: cancelling, completing or obtruding it affects
      * neither this {@code AsyncOutcome} nor anything derived from it.

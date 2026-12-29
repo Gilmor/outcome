@@ -325,7 +325,7 @@ import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Executors;
 
 // supply — run a blocking call on an executor (explicit Executor is REQUIRED)
-// There is NO AsyncOutcome.supply(Supplier) without an executor — always provide one.
+// There is NO AsyncOutcome.supply(supplier) without an executor — always provide one.
 AsyncOutcome<User> fetchAsync = AsyncOutcome.supply(
     () -> fetchUserFromRemote("u-1"),   // may block; an exception becomes a Failure
     ForkJoinPool.commonPool()           // required: executor for the async work
@@ -508,7 +508,7 @@ Outcome<User> winner = first.join();
 ```
 
 > **All-fail behavior:** If every `AsyncOutcome` argument fails, `firstSuccess` resolves with
-> a `CompositeCause` aggregating all individual failures.
+> a `CompositeCause` aggregating all individual failures, in the order of the arguments.
 
 **What just happened:** You chose between two error-handling philosophies — fail-fast (stop at
 the first problem) and accumulating (gather all problems before reporting). Use fail-fast for

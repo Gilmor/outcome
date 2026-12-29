@@ -38,6 +38,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compiles; rename the component.
 - Trace logging of `AsyncOutcome` is removed, together with the SLF4J dependency and the
   `requires` line in the module descriptor. Vavr is the only runtime dependency.
+- `AsyncOutcome.supply` and `supplyOutcome` take an `Outcome.CheckedSupplier` instead of a
+  `Supplier`, so their lambda may throw a checked exception. Lambdas and method references are
+  not affected; pass a `Supplier` variable as `s::get`.
+- A null returned by the function of `Outcome.traverse`, `Outcome.traverseAccumulating` or
+  `AsyncOutcome.traverse` is a `Failure` of that element. It used to throw a
+  `NullPointerException` to the caller.
+- `AsyncOutcome.firstSuccess`, when all inputs fail, and `AsyncOutcome.traverseAccumulating` hold
+  the causes in the order of the inputs. `firstSuccess` used the order of completion;
+  `traverseAccumulating` put the exceptions of its function first.
+
+### Changed
+
+- Outcomes and futures given as arguments, also in a collection or as the result of a function,
+  may hold a subtype of the value type: an `AsyncOutcome<Integer>` goes where an
+  `AsyncOutcome<Number>` is expected, without `narrow`. This covers `of`, `supplyOutcome`,
+  `mapAsync`, `flatMapAsync`, `recoverWithAsync` and `orElse` of `AsyncOutcome`, its `firstSuccess`
+  and `any`, and `zip`, `sequence`, `traverse` and their accumulating forms of both classes.
 
 ### Added
 
@@ -72,6 +89,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NullPointerException` names what was null.
 - `timeout` and `join(Duration)` accept very long durations instead of throwing an
   `ArithmeticException`, and do not cut a duration below one millisecond to zero.
+- A long chain of `any` or `firstSuccess`, where each call takes the result of the previous one,
+  no longer hangs.
+- A source future of a `CompletableFuture` subclass, such as those of `java.net.http.HttpClient`,
+  is isolated: cancelling what `toCompletableFuture()` or `toCompletionStage()` returns does not
+  reach it.
+- `new CauseException(cause)` no longer throws when `message()` of a custom cause throws; the
+  message of the exception is then the class name of the cause.
 
 ## [0.1.0] - 2026-05-07
 

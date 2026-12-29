@@ -200,7 +200,7 @@ import cz.gil.outcome.*;
 import java.util.concurrent.ForkJoinPool;
 
 AsyncOutcome<User> ao = AsyncOutcome.supply(
-    () -> database.load("u-1"),        // Supplier<User> — exceptions → ExceptionalCause
+    () -> database.load("u-1"),        // may throw a checked exception — exceptions → ExceptionalCause
     ForkJoinPool.commonPool()          // explicit Executor required
 );
 ```
@@ -301,7 +301,7 @@ public Outcome<User> findUserSync(String id) {
 
 // Lift it to run asynchronously
 AsyncOutcome<User> ao = AsyncOutcome.supplyOutcome(
-    () -> findUserSync("u-1"),          // Supplier<Outcome<User>>
+    () -> findUserSync("u-1"),          // returns Outcome<User>; may throw a checked exception
     ForkJoinPool.commonPool()
 );
 ```
@@ -512,7 +512,7 @@ a value. It carries a `Cause` instead of an exception, and `join()` returns it i
 | `completedFuture(v)` | `AsyncOutcome.success(v)` | |
 | `failedFuture(ex)` | `AsyncOutcome.failure(Cause.of(ex))` | the failure is a `Cause`; `Cause.of("text")` needs no exception |
 | `new CompletableFuture<>()`, then `complete(v)` / `completeExceptionally(ex)` | `AsyncOutcome.promise()`, then `succeed(v)` / `fail(cause)` | the consumer gets `promise.outcome()` and cannot complete it |
-| `supplyAsync(supplier, executor)` | `AsyncOutcome.supply(supplier, executor)` | the executor is always explicit; a rejected task is a `Failure`, not an exception |
+| `supplyAsync(supplier, executor)` | `AsyncOutcome.supply(supplier, executor)` | the executor is always explicit; a rejected task is a `Failure`, not an exception; the supplier may throw a checked exception |
 | `thenApply(fn)` | `map(fn)` | `fn` may throw a checked exception |
 | `thenCompose(fn)` | `flatMapAsync(fn)` | `fn` returns an `AsyncOutcome`; use `mapAsync(fn)` while it still returns a `CompletableFuture` |
 | `exceptionally(fn)` | `recover(fn)` | `fn` receives a `Cause`, not a `CompletionException` |
@@ -526,7 +526,8 @@ a value. It carries a `Cause` instead of an exception, and `join()` returns it i
 | `cancel(true)` | none | cancellation is not propagated, see [6.4](#64-cancellation) |
 
 Every operation that takes a function has a second form with a trailing `Executor`, the counterpart of the
-`…Async(fn, executor)` methods.
+`…Async(fn, executor)` methods. If your function is in a variable of a JDK type, pass it as `f::apply` or
+`s::get`, see [the guide](guide.md#22-transformations).
 
 ### 6.2 A pipeline before and after
 
@@ -636,7 +637,9 @@ AsyncOutcome<User> user = AsyncOutcome.of(source)
 
 A `CompletableFuture` never interrupts the task that computes it: `cancel` only completes the future. To
 stop the work itself, use what the API behind it offers, for example `Future.cancel(true)` of a task
-submitted to an `ExecutorService`.
+submitted to an `ExecutorService`. The futures of `java.net.http.HttpClient` are a subclass whose `cancel` may
+abort the request; cancel the future you got from the client, because a copy from `toCompletableFuture()` or a
+stage from `toCompletionStage()` does not reach it.
 
 A source that somebody else cancels is a `Failure` whose `exception()` is the `CancellationException`.
 

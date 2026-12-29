@@ -184,14 +184,14 @@ public sealed interface Outcome<A> extends io.vavr.Value<A>, Serializable
    - `Outcome.success(A value)` — creates a Success
    - `Outcome.failure(Cause cause)` — creates a Failure
    - `Outcome.of(CheckedSupplier<A> supplier)` — executes supplier, catches exceptions and wraps them as `Cause`
-   - `Outcome.fromEither(Either<? extends Cause, A> either)` — converts from Vavr Either
-   - `Outcome.fromTry(Try<A> tryValue)` — converts from Vavr Try (Throwable → Cause)
-   - `Outcome.fromOption(Option<A> option, Supplier<Cause> ifEmpty)` — converts from Vavr Option
+   - `Outcome.fromEither(Either<? extends Cause, ? extends A> either)` — converts from Vavr Either
+   - `Outcome.fromTry(Try<? extends A> tryValue)` — converts from Vavr Try (Throwable → Cause)
+   - `Outcome.fromOption(Option<? extends A> option, Supplier<? extends Cause> causeSupplier)` — converts from Vavr Option
    - `Outcome.narrow(Outcome<? extends A> outcome)` — covariant narrowing helper
 
 3. **Core operations (beyond Value contract):**
 
-   User functions are taken as `CheckedFunction`, `CheckedConsumer`, `CheckedSupplier` and `CheckedPredicate`, nested in `Outcome`. They extend the `java.util.function` interfaces of the same kind and allow checked exceptions; the abstract methods are `applyChecked`, `acceptChecked`, `getChecked` and `testChecked`. The list below writes the plain names for brevity. Exceptions are `fold` and the cause suppliers, which take plain JDK interfaces.
+   User functions are taken as `CheckedFunction`, `CheckedConsumer`, `CheckedSupplier` and `CheckedPredicate`, nested in `Outcome`. They extend the `java.util.function` interfaces of the same kind and allow checked exceptions; the abstract methods are `applyChecked`, `acceptChecked`, `getChecked` and `testChecked`. The lists below, also those of `AsyncOutcome`, write the plain names and leave out the wildcards for brevity: a function may take a supertype and return a subtype, and outcomes and futures given as arguments may hold a subtype. Plain JDK interfaces are taken by `Outcome.fold`, by the cause suppliers of `filter` and `fromOption`, and by the error mapper of `AsyncOutcome.of`. A variable of a JDK type is passed to the other operations as a method reference (`f::apply`, `s::get`); `Outcome.map` and `Outcome.peek` take both.
 
    - `<B> Outcome<B> map(Function<A, B> f)` — map over success value
    - `<B> Outcome<B> flatMap(Function<A, Outcome<B>> f)` — monadic bind
@@ -223,7 +223,7 @@ public sealed interface Outcome<A> extends io.vavr.Value<A>, Serializable
    - `Outcome<Tuple3<A, B, C>> zip(Outcome<A> a, Outcome<B> b, Outcome<C> c)` — combine three
    - ... up to `zip` with 8 parameters returning `Tuple8` (mirrors Vavr Tuple arity)
    - `Outcome<Seq<A>> sequence(Iterable<Outcome<A>> outcomes)` — all-or-nothing (fail-fast)
-   - `Outcome<Seq<A>> traverse(Iterable<B> items, Function<B, Outcome<A>> f)` — map + sequence (fail-fast)
+   - `Outcome<Seq<A>> traverse(Iterable<B> items, Function<B, Outcome<A>> f)` — map + sequence (fail-fast); a function that throws or returns null is the failure of that element
 
 ### `AsyncOutcome<A>` — Asynchronous Result
 
@@ -252,8 +252,8 @@ An asynchronous container wrapping `CompletableFuture<Outcome<A>>`. Provides the
    - `AsyncOutcome.of(CompletableFuture<A> future, Function<Throwable, Cause> errorMapper)` — wraps with explicit error mapping
    - `AsyncOutcome.fromOutcome(Outcome<A> outcome)` — lift sync to async
    - `AsyncOutcome.fromCompletableFuture(CompletableFuture<Outcome<A>> future)` — wraps directly
-   - `AsyncOutcome.supply(Supplier<A> supplier, Executor executor)` — runs supplier on given executor, catches exceptions as Cause
-   - `AsyncOutcome.supplyOutcome(Supplier<Outcome<A>> supplier, Executor executor)` — runs supplier that returns Outcome on given executor
+   - `AsyncOutcome.supply(CheckedSupplier<A> supplier, Executor executor)` — runs supplier on given executor, catches exceptions, checked ones included, as Cause
+   - `AsyncOutcome.supplyOutcome(CheckedSupplier<Outcome<A>> supplier, Executor executor)` — runs supplier that returns Outcome on given executor, catches exceptions in the same way
    - `AsyncOutcome.narrow(AsyncOutcome<? extends A> outcome)` — covariant narrowing helper
    - `AsyncOutcome.promise()` — returns a `Promise<A>` completed by hand: `succeed(value)`, `fail(cause)`, `outcome()`; the first completion wins
 
@@ -289,11 +289,11 @@ An asynchronous container wrapping `CompletableFuture<Outcome<A>>`. Provides the
    - `AsyncOutcome<Tuple2<A, B>> zip(AsyncOutcome<A> a, AsyncOutcome<B> b)` — parallel combination (fail-fast: completes with the first failure without waiting for the rest; the other inputs keep running)
    - ... up to `zip` with 8 parameters returning `Tuple8` (mirrors Vavr Tuple arity)
    - `AsyncOutcome<Seq<A>> sequence(Iterable<AsyncOutcome<A>> outcomes)` — all-or-first-failure, fail-fast like `zip`
-   - `AsyncOutcome<Seq<A>> traverse(Iterable<B> items, Function<B, AsyncOutcome<A>> f)` — map + sequence
-   - `AsyncOutcome<A> firstSuccess(Iterable<AsyncOutcome<A>> outcomes)` and `firstSuccess(AsyncOutcome<A>... outcomes)` — first to succeed wins
-   - `AsyncOutcome<A> any(AsyncOutcome<A>... outcomes)` — first to complete (success or failure)
+   - `AsyncOutcome<Seq<A>> traverse(Iterable<B> items, Function<B, AsyncOutcome<A>> f)` — map + sequence; a function that throws or returns null is the failure of that element, and the later elements are not started
+   - `AsyncOutcome<A> firstSuccess(Iterable<AsyncOutcome<A>> outcomes)` and `firstSuccess(AsyncOutcome<A>... outcomes)` — first to succeed wins; if all fail, the causes are accumulated in the order of the inputs
+   - `AsyncOutcome<A> any(AsyncOutcome<A>... outcomes)` — first to complete (success or failure); among inputs already completed at the call, the leftmost
 
-7. **Cancellation is not propagated** to a source future — not by a timeout, a fail-fast combinator or a cancelled copy from `toCompletableFuture()`.
+7. **Cancellation is not propagated** to a source future — not by a timeout, a fail-fast combinator or a cancelled copy from `toCompletableFuture()`. This holds also for a subclass of `CompletableFuture` whose derived stages may cancel it, such as the futures of `java.net.http.HttpClient`.
 
 ---
 
@@ -401,7 +401,8 @@ Outcome<Seq<B>> traverseAccumulating(Iterable<A> items, Function<A, Outcome<B>> 
 
 **Semantics:**
 - If all outcomes are `Success`, returns `Success` with combined values.
-- If several are `Failure`, returns `Failure` with `CompositeCause` containing all failure causes (flattened). A single failure keeps its cause as it is.
+- If several are `Failure`, returns `Failure` with `CompositeCause` containing all failure causes (flattened), in the order of the inputs. A single failure keeps its cause as it is.
+- An element of `traverseAccumulating` whose function throws or returns null counts as a failure of that element.
 - Unlike fail-fast `zip`/`sequence`, all outcomes are always evaluated.
 
 ### Example: Form validation
@@ -435,7 +436,7 @@ AsyncOutcome<Seq<A>> sequenceAccumulating(Iterable<AsyncOutcome<A>> outcomes)
 AsyncOutcome<Seq<B>> traverseAccumulating(Iterable<A> items, Function<A, AsyncOutcome<B>> f)
 ```
 
-All async outcomes are started immediately (parallel). Results are collected once all complete. Several failures are accumulated into `CompositeCause`.
+All async outcomes are started immediately (parallel). Results are collected once all complete. Several failures are accumulated into `CompositeCause` in the order of the inputs, not of their completion.
 
 ---
 
@@ -508,10 +509,13 @@ outcome/
 │           │   ├── OutcomeVavrInteropTest.java
 │           │   ├── OutcomeSerializationTest.java
 │           │   ├── OverloadResolutionTest.java
+│           │   ├── ArgumentTypesTest.java
 │           │   ├── AsyncOutcomeTest.java
 │           │   ├── AsyncOutcomeOperationsTest.java
 │           │   ├── AsyncOutcomeNormalisationTest.java
 │           │   ├── AsyncOutcomeFailFastTest.java
+│           │   ├── AsyncOutcomeDeepChainTest.java
+│           │   ├── AsyncOutcomeForeignFutureTest.java
 │           │   ├── AsyncOutcomeCompletionStageTest.java
 │           │   ├── AsyncOutcomeCompletionStageTckTest.java
 │           │   ├── CrossTypeCompositionTest.java
@@ -528,7 +532,7 @@ outcome/
 
 ### Null handling
 
-Follow Vavr convention: **nulls are permitted as success values.** `Outcome.success(null)` is a valid `Success(null)`, just as Vavr's `Option.some(null)` is a valid `Some(null)`. Factory methods do NOT throw on null values. However, `Cause` arguments in `Outcome.failure(cause)` MUST be non-null (throws `NullPointerException`). Mapping functions passed to `map`, `flatMap` etc. may return null — the result of `map` is `Success(null)`. A null `Outcome`, `AsyncOutcome` or future returned by the function of an instance method such as `flatMap` becomes a `Failure` with a `NullPointerException`.
+Follow Vavr convention: **nulls are permitted as success values.** `Outcome.success(null)` is a valid `Success(null)`, just as Vavr's `Option.some(null)` is a valid `Some(null)`. Factory methods do NOT throw on null values. However, `Cause` arguments in `Outcome.failure(cause)` MUST be non-null (throws `NullPointerException`). Mapping functions passed to `map`, `flatMap` etc. may return null — the result of `map` is `Success(null)`. A null `Outcome`, `AsyncOutcome` or future returned by the function of an instance method such as `flatMap`, or of `traverse` and `traverseAccumulating`, becomes a `Failure` with a `NullPointerException`.
 
 ### Outcome as records
 
@@ -537,6 +541,8 @@ Use Java 17 sealed interface with record implementations. Records give us `equal
 ### AsyncOutcome internals
 
 Internally, `AsyncOutcome<A>` holds a `CompletableFuture<Outcome<A>>` (not `CompletableFuture<A>`). This is critical — the inner future **never** completes exceptionally and never with null. Every error, `OutOfMemoryError` included, is represented as `Outcome.Failure` inside the resolved future. The inner future never leaves the class; `toCompletableFuture()` returns a copy.
+
+An input that never completes keeps a small reference for each operation attached to it, also after the result of that operation is known; a combinator keeps its other inputs with it, their values included. Only `any` leaves nothing behind.
 
 The `toCompletionStage()` view method creates a derived `CompletableFuture<A>` that translates `Outcome.Failure` to an exceptional completion with `CauseException`. This allows standard Java code expecting `CompletionStage` to see failures as exceptions, while Outcome-aware code uses the richer native API.
 

@@ -282,6 +282,26 @@ Outcome<String> content = Outcome.success(Path.of("data.txt")).map(read);  // an
 Stream<String> all = Stream.of(Path.of("a.txt"), Path.of("b.txt")).map(read);  // here it is thrown, unwrapped
 ```
 
+The other direction needs a method reference: operations take the `Checked` types, so pass a variable of a
+JDK type as `f::apply` or `s::get`. This holds for `Outcome` and `AsyncOutcome`:
+
+```java
+import cz.gil.outcome.*;
+import java.util.concurrent.ForkJoinPool;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+Function<String, Outcome<Integer>> parse = s -> Outcome.of(() -> Integer.parseInt(s));
+Supplier<String> load = () -> "42";
+
+Outcome<Integer> parsed = Outcome.success("42").flatMap(parse::apply);
+AsyncOutcome<String> loaded = AsyncOutcome.supply(load::get, ForkJoinPool.commonPool());
+```
+
+`map` and `peek` of `Outcome` accept both kinds. These parameters are JDK types: both functions of
+`Outcome.fold`, the cause supplier of `filter` and of `Outcome.fromOption`, the error mapper of
+`AsyncOutcome.of`, and those of the methods inherited from Vavr's `Value`, such as `getOrElse`.
+
 ### 2.3 Side effects
 
 All side-effect methods return `this` for chaining. They do not change the outcome, unless the action
@@ -502,14 +522,14 @@ CompletableFuture<String> failingFuture = CompletableFuture.failedFuture(
 AsyncOutcome<String> fromFailing = AsyncOutcome.of(failingFuture);
 // join() → Failure(ExceptionalCause("db down"))
 
-// supply(Supplier<T>, Executor) — runs supplier on executor; exceptions captured
+// supply(CheckedSupplier<T>, Executor) — runs supplier on executor; exceptions captured
 AsyncOutcome<String> async = AsyncOutcome.supply(
     () -> fetchFromDatabase(),
     ForkJoinPool.commonPool()
 );
 // WRONG: supply(supplier) does NOT exist — executor is always required
 
-// supplyOutcome(Supplier<Outcome<T>>, Executor) — when supplier already returns Outcome
+// supplyOutcome(CheckedSupplier<Outcome<T>>, Executor) — when supplier already returns Outcome
 AsyncOutcome<String> fromOutcome = AsyncOutcome.supplyOutcome(
     () -> Outcome.of(() -> fetchFromDatabase()),
     ForkJoinPool.commonPool()
@@ -530,8 +550,7 @@ AsyncOutcome<Number> number = AsyncOutcome.narrow(lifted);
 the cause holds the original one. The `errorMapper` of `of(future, errorMapper)` receives it unwrapped too.
 A cancelled source gives a `Failure` whose `exception()` is the `CancellationException`.
 
-`supply` and `supplyOutcome` take a plain `Supplier`, so their lambda cannot throw a checked exception.
-Store it in an `Outcome.CheckedSupplier` first, which is a `Supplier`:
+The lambda of `supply` and `supplyOutcome` may throw a checked exception:
 
 ```java
 import cz.gil.outcome.*;
@@ -539,10 +558,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.*;
 
-Outcome.CheckedSupplier<String> read = () -> Files.readString(Path.of("data.txt"));
-AsyncOutcome<String> content = AsyncOutcome.supply(read, ForkJoinPool.commonPool());
+AsyncOutcome<String> content = AsyncOutcome.supply(
+    () -> Files.readString(Path.of("data.txt")), ForkJoinPool.commonPool());
 // an IOException becomes a Failure
 ```
+
+A `Supplier` you already have in a variable goes in as `s::get`, see
+[Transformations](#22-transformations).
 
 #### Completing by hand: `promise()`
 
@@ -594,7 +616,8 @@ I/O, or avoiding ForkJoinPool saturation).
 **Rejected tasks:** An executor may refuse a task, for example after `shutdown()`. The
 `RejectedExecutionException` is never thrown to the caller: the result is
 `Failure(Cause.of(rejection))`. If the `AsyncOutcome` the operation was called on had already failed, its
-cause is kept: `Failure(Cause.all(cause, Cause.of(rejection)))`.
+cause is kept: `Failure(Cause.all(cause, Cause.of(rejection)))`. An executor that accepts a task and then
+drops it (a queued task after `shutdownNow()`) leaves the result pending; bound it with `timeout`.
 
 ### 3.3 Transformations
 
@@ -779,8 +802,8 @@ Outcome<String> syncF = fail.join(); // Failure("oops")
 Outcome<String> timedOk = ok.join(Duration.ofSeconds(5)); // Success("hello")
 
 // Slow async that exceeds the timeout
-Outcome.CheckedSupplier<String> compute = () -> { Thread.sleep(10_000); return "result"; };
-AsyncOutcome<String> slow = AsyncOutcome.supply(compute, ForkJoinPool.commonPool());
+AsyncOutcome<String> slow = AsyncOutcome.supply(
+    () -> { Thread.sleep(10_000); return "result"; }, ForkJoinPool.commonPool());
 Outcome<String> timedOut = slow.join(Duration.ofMillis(100));
 // Failure(SimpleCause("Timeout after PT0.1S"))
 ```
@@ -864,7 +887,19 @@ if (!source.isDone()) {
 }
 ```
 
+This holds for a subclass of `CompletableFuture` as well. Cancelling a stage derived from a future of
+`java.net.http.HttpClient` may abort the request; nothing you do to the `AsyncOutcome`, to a copy from
+`toCompletableFuture()` or to a stage from `toCompletionStage()` reaches the future you passed in.
+
 In the other direction, a source that is cancelled gives a `Failure` with the `CancellationException`.
+
+**An input that never completes** keeps a small reference for each operation attached to it, also after
+the result of that operation is known. A combinator keeps its other inputs with it, their values included.
+Mind it for an `AsyncOutcome` that lives as long as the application and is combined with every request.
+Only `any` leaves nothing behind.
+
+**Deep recursion:** a function that calls `flatMapAsync` recursively on inputs that are already completed
+runs on one stack. If it is too deep, the result is a `Failure` with the `StackOverflowError`.
 
 **Fatal errors are captured.** `Outcome` rethrows `OutOfMemoryError` and the like to its caller.
 `AsyncOutcome` has no caller to rethrow to, and a future that never completes would be worse, so it
@@ -881,7 +916,8 @@ They are available as static methods on both `Outcome` and `AsyncOutcome`.
 
 ### 4.1 Fail-fast combinators
 
-The first failure is the result. `Outcome.traverse` does not map the elements after it.
+The first failure is the result. `Outcome.traverse` does not map the elements after it. An element whose
+function throws or returns null is a failure too.
 
 ```java
 import cz.gil.outcome.*;
@@ -1000,8 +1036,11 @@ Outcome<Seq<Integer>> validated = Outcome.traverseAccumulating(
 // Failure(CompositeCause([invalid id: -2, invalid id: -4]))
 ```
 
+The causes are in the order of the inputs. An element of `traverseAccumulating` whose function throws or
+returns null counts as failed, and its cause takes the same place in the order.
+
 **AsyncOutcome accumulating combinators** — same signatures with `AsyncOutcome`. They wait for all inputs
-and keep every cause, that of a cancelled input included:
+and keep every cause, that of a cancelled input included, in the order of the inputs:
 
 ```java
 import cz.gil.outcome.*;
@@ -1024,14 +1063,11 @@ import java.util.concurrent.*;
 
 Executor pool = ForkJoinPool.commonPool();
 
-Outcome.CheckedSupplier<String> shortTask = () -> { Thread.sleep(10); return "fast"; };
-Outcome.CheckedSupplier<String> longTask = () -> { Thread.sleep(500); return "slow"; };
-
-AsyncOutcome<String> fast = AsyncOutcome.supply(shortTask, pool);
-AsyncOutcome<String> slow = AsyncOutcome.supply(longTask, pool);
+AsyncOutcome<String> fast = AsyncOutcome.supply(() -> { Thread.sleep(10); return "fast"; }, pool);
+AsyncOutcome<String> slow = AsyncOutcome.supply(() -> { Thread.sleep(500); return "slow"; }, pool);
 AsyncOutcome<String> failing = AsyncOutcome.failure(Cause.of("service down"));
 
-// firstSuccess — resolves with the first Success; if ALL fail, accumulates all causes
+// firstSuccess — resolves with the first Success; if ALL fail, all causes in input order
 AsyncOutcome<String> winner = AsyncOutcome.firstSuccess(failing, fast, slow);
 Outcome<String> result = winner.join(); // Success("fast")
 
@@ -1049,6 +1085,9 @@ Outcome<String> failed = allFail.join(); // Failure(CompositeCause([a down, b do
 AsyncOutcome<String> anyResult = AsyncOutcome.any(fast, slow);
 Outcome<String> anyOutcome = anyResult.join(); // Success("fast") (wins the race)
 ```
+
+Among inputs that have already completed at the call, the leftmost wins: the leftmost `Success` for
+`firstSuccess`, the leftmost result for `any`.
 
 ---
 

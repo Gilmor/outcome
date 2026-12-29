@@ -20,9 +20,9 @@ import java.util.Objects;
  *     System.out.println(cause.message()); // "not found"
  * }
  *
- * // With pattern matching recovery:
+ * // Recovery in a stage: the exception arrives inside a CompletionException
  * stage.exceptionally(ex -> {
- *     if (ex instanceof CauseException ce && ce.cause() instanceof MyError err) {
+ *     if (ex.getCause() instanceof CauseException ce && ce.cause() instanceof MyError err) {
  *         return handleMyError(err);
  *     }
  *     return fallback;

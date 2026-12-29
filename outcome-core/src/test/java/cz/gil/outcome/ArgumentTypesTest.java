@@ -14,6 +14,12 @@ import java.util.function.Supplier;
 
 import io.vavr.Tuple;
 import io.vavr.Tuple2;
+import io.vavr.Tuple3;
+import io.vavr.Tuple4;
+import io.vavr.Tuple5;
+import io.vavr.Tuple6;
+import io.vavr.Tuple7;
+import io.vavr.Tuple8;
 import io.vavr.collection.List;
 import io.vavr.collection.Seq;
 import org.junit.jupiter.api.Test;
@@ -148,8 +154,49 @@ class ArgumentTypesTest {
             .map(s -> s.head().length()).join(WAIT).get();
         int zipped = AsyncOutcome.zip(AsyncOutcome.of(cf), one).map(t -> t._1.length() * t._2).join(WAIT).get();
         int sync = Outcome.traverse(List.of(1, 2), i -> Outcome.success("abc")).map(s -> s.head().length()).get();
+        int syncZipped = Outcome.zip(Outcome.success("abc"), Outcome.success(1)).map(t -> t._1.length() * t._2).get();
+        int syncAccumulated = Outcome.zipAccumulating(Outcome.of(() -> "abc"), Outcome.success(1), Outcome.success('x'))
+            .map(t -> t._1.length() * t._2).get();
 
-        assertThat(List.of(length, ofLength, flat, async, raced, any, head, mapped, zipped, sync)).containsOnly(3);
+        assertThat(List.of(length, ofLength, flat, async, raced, any, head, mapped, zipped, sync, syncZipped,
+            syncAccumulated)).containsOnly(3);
+    }
+
+    @Test
+    void shouldAcceptSubtypesInZipOfOutcomes() {
+        Outcome<Integer> i = Outcome.success(1);
+        Outcome<? extends Number> w = i;
+        Outcome<Number> n = ONE;
+
+        Outcome<Tuple2<Number, Object>> two = Outcome.zip(i, w);
+        Outcome<Tuple3<Number, Object, Number>> three = Outcome.zip(i, w, n);
+        Outcome<Tuple4<Number, Object, Number, Number>> four = Outcome.zip(i, w, n, i);
+        Outcome<Tuple5<Number, Object, Number, Number, Number>> five = Outcome.zip(i, w, n, i, w);
+        Outcome<Tuple6<Number, Object, Number, Number, Number, Number>> six = Outcome.zip(i, w, n, i, w, i);
+        Outcome<Tuple7<Number, Object, Number, Number, Number, Number, Object>> seven =
+            Outcome.zip(i, w, n, i, w, i, i);
+        Outcome<Tuple8<Number, Object, Number, Number, Number, Number, Object, Number>> eight =
+            Outcome.zip(i, w, n, i, w, i, i, w);
+        Outcome<Tuple2<Number, Object>> twoAccumulating = Outcome.zipAccumulating(i, w);
+        Outcome<Tuple3<Number, Object, Number>> threeAccumulating = Outcome.zipAccumulating(i, w, n);
+        Outcome<Tuple4<Number, Object, Number, Number>> fourAccumulating = Outcome.zipAccumulating(i, w, n, i);
+        Outcome<Tuple5<Number, Object, Number, Number, Number>> fiveAccumulating =
+            Outcome.zipAccumulating(i, w, n, i, w);
+        Outcome<Tuple6<Number, Object, Number, Number, Number, Number>> sixAccumulating =
+            Outcome.zipAccumulating(i, w, n, i, w, i);
+        Outcome<Tuple7<Number, Object, Number, Number, Number, Number, Object>> sevenAccumulating =
+            Outcome.zipAccumulating(i, w, n, i, w, i, i);
+        Outcome<Tuple8<Number, Object, Number, Number, Number, Number, Object, Number>> eightAccumulating =
+            Outcome.zipAccumulating(i, w, n, i, w, i, i, w);
+
+        assertThat(List.of(two, twoAccumulating)).containsOnly(Outcome.success(Tuple.of(1, 1)));
+        assertThat(List.of(three, threeAccumulating)).containsOnly(Outcome.success(Tuple.of(1, 1, 1)));
+        assertThat(List.of(four, fourAccumulating)).containsOnly(Outcome.success(Tuple.of(1, 1, 1, 1)));
+        assertThat(List.of(five, fiveAccumulating)).containsOnly(Outcome.success(Tuple.of(1, 1, 1, 1, 1)));
+        assertThat(List.of(six, sixAccumulating)).containsOnly(Outcome.success(Tuple.of(1, 1, 1, 1, 1, 1)));
+        assertThat(List.of(seven, sevenAccumulating)).containsOnly(Outcome.success(Tuple.of(1, 1, 1, 1, 1, 1, 1)));
+        assertThat(List.of(eight, eightAccumulating))
+            .containsOnly(Outcome.success(Tuple.of(1, 1, 1, 1, 1, 1, 1, 1)));
     }
 
     @SafeVarargs
