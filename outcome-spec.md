@@ -11,7 +11,7 @@
 | **License** | Apache 2.0 |
 | **Dependencies** | Vavr 1.0.1 (compile), JUnit 5 + AssertJ (test). Nothing else. |
 | **Versioning** | Semantic Versioning (semver). Version 1.0.0 = full implementation of this spec. |
-| **Scope** | Internal library for team use |
+| **Scope** | General-purpose library for Java applications |
 
 ## Purpose
 
@@ -26,7 +26,7 @@ Existing approaches in Java all have shortcomings:
 - **`CompletableFuture<Either<E, A>>`** — works but the nesting destroys ergonomics; every `flatMap` requires manual unwrapping of two layers.
 - **Vavr `Either<E, A>`** — excellent for sync, but no async counterpart. Two type parameters cause composition pain across different error types.
 - **Vavr `Try<A>`** — error type is fixed to `Throwable`, not a domain-specific sealed hierarchy.
-- **Pragmatica Lite** — similar idea (`Result`/`Promise`) but requires Java 25, has no Vavr interop, and is a single-author project with 5 GitHub stars.
+- **Pragmatica Lite** — similar idea (`Result`/`Promise`) but requires Java 25 and has no Vavr interop.
 - **neverthrow (TypeScript)** — best design reference (`Result`/`ResultAsync`) but obviously not Java.
 
 Outcome fills the gap: `Outcome<A>` is a right-biased `Either` with a fixed left type (`Cause`), and `AsyncOutcome<A>` wraps `CompletableFuture<Outcome<A>>` with a `CompletionStage<A>` view for drop-in interop with standard Java async APIs.
@@ -37,11 +37,11 @@ Outcome fills the gap: `Outcome<A>` is a right-biased `Either` with a fixed left
 
 ### Who
 
-Internal development team working on a high-concurrency system. The team is experienced with `CompletableFuture`, Vavr's `Either`/`Try`, and functional patterns in Java. No external consumers planned.
+Java developers working on high-concurrency systems who know `CompletableFuture`, Vavr's `Either`/`Try`, and functional patterns in Java.
 
 ### Current Pain
 
-The codebase currently uses an inconsistent mix of:
+Codebases of this kind often use an inconsistent mix of:
 - `CompletableFuture<Either<E, A>>` — nested unwrapping boilerplate in every `flatMap`
 - Raw `CompletableFuture<A>` with exception-based error handling — loses type safety on the error channel
 - Mixed `Either` / `Try` / checked exceptions — no unified error model across modules
@@ -50,11 +50,11 @@ This inconsistency leads to accidental complexity, error-prone composition, and 
 
 ### Goal
 
-Unify error handling into a single consistent model (`Outcome` / `AsyncOutcome`) that the team can adopt incrementally. Existing `CompletableFuture` and `Either` code interoperates via conversion methods — no big-bang rewrite required.
+Unify error handling into a single consistent model (`Outcome` / `AsyncOutcome`) that a project can adopt incrementally. Existing `CompletableFuture` and `Either` code interoperates via conversion methods — no big-bang rewrite required.
 
 ### Success Criteria
 
-- All new async code in the product uses `AsyncOutcome` instead of raw `CompletableFuture<Either<...>>`.
+- New async code can use `AsyncOutcome` instead of raw `CompletableFuture<Either<...>>`.
 - Existing modules can adopt `Outcome` incrementally via interop (no forced migration).
 - Error composition across module boundaries works without `mapError` / type widening hacks.
 - Zero regressions in system throughput or latency after adoption.
@@ -63,7 +63,7 @@ Unify error handling into a single consistent model (`Outcome` / `AsyncOutcome`)
 
 ## Performance Requirements
 
-The system runs hundreds of threads concurrently. `Outcome` / `AsyncOutcome` must not introduce meaningful overhead.
+The library is meant for systems that run hundreds of threads concurrently. `Outcome` / `AsyncOutcome` must not introduce meaningful overhead.
 
 | Requirement | Target |
 |-------------|--------|
@@ -91,7 +91,7 @@ Every public type and method must have Javadoc with:
 - `@param` / `@return` / `@throws` as applicable
 - **Code example** in `{@code ...}` or `<pre>` block for every method — showing input, operation, and expected result
 
-### Markdown documentation (GitLab)
+### Markdown documentation
 
 | Document | Content |
 |----------|---------|
@@ -558,7 +558,7 @@ The `toCompletionStage()` view method creates a derived `CompletableFuture<A>` t
 
 ### Serialization
 
-`Outcome<A>` (and its `Success`/`Failure` subtypes) **must** implement `java.io.Serializable`. This is required for distributed caching (Hazelcast) where Outcome instances are serialized across cluster nodes. `Cause` implementations should also be `Serializable`.
+`Outcome<A>` (and its `Success`/`Failure` subtypes) **must** implement `java.io.Serializable`. This is required for distributed caches, where Outcome instances are serialized across cluster nodes. `Cause` implementations should also be `Serializable`.
 
 `AsyncOutcome<A>` does NOT need to be `Serializable` — it represents an in-flight computation and is not meaningful to serialize.
 
@@ -603,7 +603,7 @@ Comprehensive test coverage for:
 | `Cause` is NOT `Throwable` | Correct | Causes are values, not control flow. `CauseException` bridge provided for interop. |
 | Records for Success/Failure | Yes (Java 17) | Free equals/hashCode/toString, immutability, pattern matching ready. |
 | Inner CF holds `Outcome`, not raw value | Yes | Domain errors never become exceptional completions internally. Clean separation. |
-| `Outcome` is `Serializable` | Yes | Required for distributed caching (Hazelcast). `AsyncOutcome` is not — it's an in-flight computation. |
+| `Outcome` is `Serializable` | Yes | Required for distributed caching. `AsyncOutcome` is not — it's an in-flight computation. |
 | `CompositeCause` for error accumulation | Yes | Enables validation use cases (collect all errors). Flattening prevents nesting. Single-element unwrap keeps simple cases clean. |
 | Executor model | Explicit only — no default `ForkJoinPool` variants | Mirrors `CompletableFuture` pattern. Prevents hidden thread-pool usage. Every async hop has a visible executor. |
 | Null handling | Permitted in success values | Follows Vavr convention (`Some(null)` is valid). `Cause` must be non-null. |
