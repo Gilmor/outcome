@@ -12,7 +12,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Behavioral parity tests for {@code AsyncOutcome.toCompletionStage()} against key
- * {@link CompletionStage} contracts (NFR17). Adapted from OpenJDK CompletableFutureTest — focused
+ * {@link CompletionStage} contracts. Adapted from OpenJDK CompletableFutureTest — focused
  * extraction of key contracts, not a full copy.
  */
 class AsyncOutcomeCompletionStageTckTest {

@@ -14,7 +14,7 @@ class CrossTypeCompositionTest {
 
     private static final Executor DIRECT = Runnable::run;
 
-    // --- AC1: toAsync() already-completed lift ---
+    // --- toAsync() already-completed lift ---
 
     @Test
     void shouldLiftSuccessToAlreadyCompletedAsyncOutcome() {
@@ -47,7 +47,7 @@ class CrossTypeCompositionTest {
         assertThat(async.join()).isEqualTo(Outcome.success(null));
     }
 
-    // --- AC2: toAsync(executor) executor-bound lift ---
+    // --- toAsync(executor) executor-bound lift ---
 
     @Test
     void shouldLiftSuccessToAsyncOutcomeOnGivenExecutor() {
@@ -93,7 +93,7 @@ class CrossTypeCompositionTest {
                 .isInstanceOf(NullPointerException.class);
     }
 
-    // --- AC3: sync Outcome in async pipeline (FR29) ---
+    // --- sync Outcome in async pipeline ---
 
     @Test
     void shouldIntegrateSyncOutcomeIntoAsyncPipeline() {
@@ -115,7 +115,7 @@ class CrossTypeCompositionTest {
         assertThat(result).isEqualTo(Outcome.failure(cause));
     }
 
-    // --- AC5: exception in sync step captured as Failure ---
+    // --- exception in sync step captured as Failure ---
 
     @Test
     void shouldCaptureSyncFlatMapExceptionAsFailure() {
@@ -126,7 +126,7 @@ class CrossTypeCompositionTest {
         assertThat(result.isFailure()).isTrue();
     }
 
-    // --- AC4: full mixed pipeline (FR30) ---
+    // --- full mixed pipeline ---
 
     @Test
     void shouldExecuteMixedSyncAsyncPipelineInSequence() {

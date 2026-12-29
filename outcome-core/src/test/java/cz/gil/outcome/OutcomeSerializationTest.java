@@ -14,7 +14,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 // --- Task 2.5: Java serialization round-trip tests ---
 class OutcomeSerializationTest {
 
-    // Custom serializable Cause for AC3
+    // Custom serializable Cause
     record TestCause(String code) implements Cause {
         private static final long serialVersionUID = 1L;
 

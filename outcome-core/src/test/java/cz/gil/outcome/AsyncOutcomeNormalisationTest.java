@@ -392,7 +392,7 @@ class AsyncOutcomeNormalisationTest {
         });
     }
 
-    // --- A11 ---
+    // --- cancellation stays off the source ---
 
     @Test
     void shouldNotCancelTheSource() {
@@ -503,7 +503,7 @@ class AsyncOutcomeNormalisationTest {
             .isInstanceOf(IllegalArgumentException.class);
     }
 
-    // --- A9 ---
+    // --- module dependencies ---
 
     @Test
     void shouldRequireNothingButVavr() throws IOException {
