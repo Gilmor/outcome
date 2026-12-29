@@ -535,6 +535,12 @@ AsyncOutcome<String> fromOutcome = AsyncOutcome.supplyOutcome(
     ForkJoinPool.commonPool()
 );
 
+// supplyAsync(CheckedSupplier<AsyncOutcome<T>>, Executor) — when supplier returns AsyncOutcome
+AsyncOutcome<String> started = AsyncOutcome.supplyAsync(
+    () -> AsyncOutcome.of(CompletableFuture.completedFuture("hello")),
+    ForkJoinPool.commonPool()
+);
+
 // fromOutcome — lifts an Outcome you already have; the same as outcome.toAsync()
 AsyncOutcome<Integer> lifted = AsyncOutcome.fromOutcome(Outcome.of(() -> Integer.parseInt("42")));
 
@@ -550,7 +556,7 @@ AsyncOutcome<Number> number = AsyncOutcome.narrow(lifted);
 the cause holds the original one. The `errorMapper` of `of(future, errorMapper)` receives it unwrapped too.
 A cancelled source gives a `Failure` whose `exception()` is the `CancellationException`.
 
-The lambda of `supply` and `supplyOutcome` may throw a checked exception:
+The lambda of `supply`, `supplyOutcome` and `supplyAsync` may throw a checked exception:
 
 ```java
 import cz.gil.outcome.*;
@@ -1222,6 +1228,7 @@ Outcome<String> fromNone = Outcome.fromOption(Option.none(), () -> Cause.of("mis
 | Method | Return type | Failure behaviour | Use case |
 |--------|-------------|-------------------|----------|
 | `toCompletionStage()` | `CompletionStage<T>` | Completes exceptionally with `CauseException` | Framework integration |
+| `toValueFuture()` | `CompletableFuture<T>` | Completes exceptionally with the original exception, or `CauseException` if there is none | Callers that tell failures apart by exception type |
 | `toCompletableFuture()` | `CompletableFuture<Outcome<T>>` | Never exceptional; full `Outcome` preserved | Manual `Outcome`-aware processing |
 
 ### 6.1 toCompletionStage()

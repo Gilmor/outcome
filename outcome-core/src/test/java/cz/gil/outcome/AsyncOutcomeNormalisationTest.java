@@ -65,7 +65,7 @@ class AsyncOutcomeNormalisationTest {
     @Test
     void shouldFindTheExecutorMethods() {
         assertThat(executorMethods().map(Method::getName).distinct()).containsExactlyInAnyOrder(
-            "supply", "supplyOutcome", "map", "mapAsync", "flatMap", "flatMapAsync", "mapCause", "flatMapCause",
+            "supply", "supplyOutcome", "supplyAsync", "map", "mapAsync", "flatMap", "flatMapAsync", "mapCause", "flatMapCause",
             "filter", "peek", "peekCause", "tap", "recover", "recoverAsync", "recoverWith", "recoverWithAsync",
             "orElse", "fold", "toAsync");
     }
