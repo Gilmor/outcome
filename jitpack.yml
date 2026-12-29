@@ -1,2 +1,5 @@
 jdk:
   - openjdk17
+# The Maven of the build image: the wrapper JitPack generates by default fails to download Maven.
+install:
+  - mvn -B clean install -DskipTests
