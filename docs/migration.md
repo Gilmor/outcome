@@ -525,7 +525,7 @@ a value. It carries a `Cause` instead of an exception, and `join()` returns it i
 | `join()` | `join()`, `join(duration)` | returns an `Outcome`, never throws |
 | `cancel(true)` | none | cancellation is not propagated, see [6.4](#64-cancellation) |
 
-Every operation that takes a function has a second form with a trailing `Executor`, the counterpart of the
+Every instance method that takes a function has a second form with a trailing `Executor`, the counterpart of the
 `…Async(fn, executor)` methods. If your function is in a variable of a JDK type, pass it as `f::apply` or
 `s::get`, see [the guide](guide.md#22-transformations).
 

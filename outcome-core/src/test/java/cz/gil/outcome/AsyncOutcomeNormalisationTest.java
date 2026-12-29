@@ -293,7 +293,8 @@ class AsyncOutcomeNormalisationTest {
             @Override public synchronized Throwable getCause() { throw new IllegalStateException("getCause"); }
         };
         Wrapper cyclic = new Wrapper("outer");
-        cyclic.initCause(new ExecutionException("inner", cyclic));
+        // three in the circle: with two, a limit of even length would end on the outermost by chance
+        cyclic.initCause(new ExecutionException("inner", new ExecutionException("innermost", cyclic)));
         Wrapper wrapper = isCyclic ? cyclic : throwing;
         CompletableFuture<String> source = new CompletableFuture<>();
         CompletableFuture<Outcome<String>> outcomes = new CompletableFuture<>();

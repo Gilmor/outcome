@@ -178,7 +178,7 @@ public sealed interface Outcome<A> extends io.vavr.Value<A>, Serializable
 
 **Requirements:**
 
-1. **Implements `io.vavr.Value<A>`** — this brings `map`, `flatMap`, `get`, `getOrElse`, `getOrElseThrow`, `toJavaOptional`, `toOption`, `toEither`, `toTry`, `iterator`, `isEmpty`, `isSingleValued` (returns true), `isAsync` (returns false), `isLazy` (returns false) and all other Value contract methods.
+1. **Implements `io.vavr.Value<A>`** — this brings `map`, `get`, `getOrElse`, `getOrElseThrow`, `toJavaOptional`, `toOption`, `toEither`, `toTry`, `iterator`, `isEmpty`, `isSingleValued` (returns true), `isAsync` (returns false), `isLazy` (returns false) and all other Value contract methods.
 
 2. **Factory methods:**
    - `Outcome.success(A value)` — creates a Success

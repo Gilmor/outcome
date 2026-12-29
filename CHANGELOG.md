@@ -33,9 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Exceptions of wrapped futures are unwrapped from `CompletionException` and
   `ExecutionException` before they become a `Cause`; the `errorMapper` of
   `AsyncOutcome.of(future, errorMapper)` receives the unwrapped exception.
-- `Cause` has a new default method `Optional<Throwable> exception()`. A user record that
-  implements `Cause` and has a component named `exception` of another type no longer
-  compiles; rename the component.
+- `AsyncOutcome.supply`, `supplyOutcome` and `Outcome.toAsync(executor)` return a `Failure`
+  when the executor rejects the task. They used to throw the `RejectedExecutionException`.
+- `Cause` has a new default method `Optional<Throwable> exception()`. A user class that
+  implements `Cause` and has an `exception()` method with another return type, such as a record
+  with a component of that name, no longer compiles; rename it.
 - Trace logging of `AsyncOutcome` is removed, together with the SLF4J dependency and the
   `requires` line in the module descriptor. Vavr is the only runtime dependency.
 - `AsyncOutcome.supply` and `supplyOutcome` take an `Outcome.CheckedSupplier` instead of a
@@ -47,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AsyncOutcome.firstSuccess`, when all inputs fail, and `AsyncOutcome.traverseAccumulating` hold
   the causes in the order of the inputs. `firstSuccess` used the order of completion;
   `traverseAccumulating` put the exceptions of its function first.
+
+- The literal calls `orElse(null)` and `firstSuccess(null)`, always an error, are ambiguous now
+  and do not compile.
 
 ### Changed
 

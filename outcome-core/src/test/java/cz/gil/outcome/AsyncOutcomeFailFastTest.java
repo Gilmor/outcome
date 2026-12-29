@@ -208,6 +208,21 @@ class AsyncOutcomeFailFastTest {
         assertThatThrownBy(() -> AsyncOutcome.any(ok, null)).isInstanceOf(NullPointerException.class);
     }
 
+    @Test
+    void shouldLeaveNothingOnAPendingInputOfAny() throws Exception {
+        AsyncOutcome<String> neverCompletes = AsyncOutcome.<String>promise().outcome();
+        for (int i = 0; i < 100; i++) {
+            AsyncOutcome.Promise<String> request = AsyncOutcome.promise();
+            AsyncOutcome<String> first = AsyncOutcome.any(request.outcome(), neverCompletes);
+            request.succeed("done");
+            assertThat(first.isDone()).isTrue();
+        }
+
+        var internal = AsyncOutcome.class.getDeclaredField("future");
+        internal.setAccessible(true);
+        assertThat(((CompletableFuture<?>) internal.get(neverCompletes)).getNumberOfDependents()).isZero();
+    }
+
     // --- accumulating ---
 
     @ParameterizedTest(name = "{0}")

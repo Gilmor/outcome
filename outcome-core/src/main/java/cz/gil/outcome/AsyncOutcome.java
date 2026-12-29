@@ -60,8 +60,9 @@ import io.vavr.collection.Seq;
  *
  * <p>An input that never completes keeps a small reference for each operation attached to it, also
  * after the result of that operation is known; a combinator keeps its other inputs with it, their
- * values included. Mind it for an {@code AsyncOutcome} that lives as long as the application and is
- * combined with every request. Only {@link #any} leaves nothing behind.
+ * values included. If an {@code AsyncOutcome} that lives as long as the application, such as a
+ * shutdown signal, is combined with every request, memory grows with every call. Use {@link #any}
+ * there, the only one that leaves nothing behind.
  *
  * <p>A function that calls {@link #flatMapAsync} recursively on inputs that are already completed
  * runs on one stack; if it is too deep, the result is a {@code Failure} with the
