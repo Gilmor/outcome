@@ -1,0 +1,24 @@
+record User(String id, String name) {}
+
+record UserDto(String name) {
+    static UserDto from(User user) { return new UserDto(user.name()); }
+}
+
+record UserNotFound(String id) implements Cause {
+    @Override public String message() { return "User not found: " + id; }
+}
+
+static class NotFoundException extends RuntimeException {
+    String getId() { return ""; }
+}
+
+interface Database {
+    User load(String id);
+}
+
+Database database;
+java.util.concurrent.ScheduledExecutorService scheduler;
+
+Outcome<User> getUser(String id) { return null; }
+AsyncOutcome<User> loadUserAsync(String id) { return null; }
+AsyncOutcome<User> findUserAsync(String id) { return null; }

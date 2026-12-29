@@ -1,0 +1,51 @@
+// The imports that the introduction of the tutorial names
+import io.vavr.Tuple2;
+import io.vavr.Tuple3;
+import io.vavr.collection.Seq;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.*;
+
+// "Domain Types", used by all steps
+record UserId(String value) {}
+record User(UserId id, String name, String email) {}
+sealed interface UserError extends Cause permits UserNotFound, EmailTaken, InvalidInput {}
+record UserNotFound(String userId) implements UserError {
+    public String message() { return "User not found: " + userId; }
+}
+record EmailTaken(String email) implements UserError {
+    public String message() { return "Email already taken: " + email; }
+}
+record InvalidInput(String field) implements UserError {
+    public String message() { return "Invalid input for field: " + field; }
+}
+
+// Step 2
+interface UserStore { User findById(String id) throws java.io.IOException; }
+UserStore database;
+UserStore cache;
+Outcome<User> findUser(UserId id) { return null; }
+Outcome<User> updateEmail(User user, String newEmail) { return null; }
+
+// Steps 3 and 4
+interface RemoteService {
+    CompletableFuture<User> getUser(String id);
+    void getUserWithCallback(String id, java.util.function.Consumer<User> onReply, java.util.function.Consumer<Throwable> onError);
+}
+record Profile(String displayName) {}
+Log logger;
+RemoteService remoteService;
+AsyncOutcome<User> fetchAsync;
+User fetchUserFromRemote(String id) { return null; }
+User slowFetch(String id) { return null; }
+Profile lookupProfile(String email) { return null; }
+
+// Step 5
+List<UserId> ids;
+Outcome<String> validateName(String name) { return null; }
+Outcome<String> validateEmail(String email) { return null; }
+Outcome<Integer> validateAge(int age) { return null; }
+User fetchFromPrimary(String id) { return null; }
+User fetchFromReplica(String id) { return null; }

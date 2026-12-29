@@ -86,11 +86,21 @@ Cause flat = Cause.all(
 // Single-element Cause.all() returns the element itself (no wrapping)
 Cause single = Cause.all(Cause.of("only one"));
 // single instanceof Cause.SimpleCause — not wrapped in CompositeCause
+
+// exception() — the throwable behind a cause, without a cast
+fromEx.exception();    // Optional with the IOException
+simple.exception();    // empty
+composite.exception(); // empty: it may hold several, ask composite's causes()
 ```
 
-Pattern matching over the built-in types (Switch expressions, Java 21+). Since `Cause` is not
+`Cause.of(Throwable)` treats one exception specially: a `CauseException` only carries a `Cause` through
+an exception-based API, so the `Cause` it carries is returned, the same instance. An `Outcome` converted
+to a `Try` or a `CompletionStage` and back therefore keeps its cause.
+
+Pattern matching over the built-in types (pattern matching for `switch`, Java 21+). Since `Cause` is not
 sealed, a `default` branch is required:
 
+<!-- doc-example: skip pattern matching for switch needs Java 21 -->
 ```java
 import cz.gil.outcome.*;
 import io.vavr.collection.Seq;
@@ -142,8 +152,12 @@ sealed interface PaymentError extends Cause
 
 // Use with Outcome
 Outcome<Void> result = Outcome.failure(new PaymentError.InsufficientFunds("ACC-001"));
+```
 
-// Exhaustive pattern match — cast to PaymentError so compiler enforces all cases
+An exhaustive match (Java 21+). Narrow the cause to `PaymentError`, so that the compiler enforces all cases:
+
+<!-- doc-example: skip pattern matching for switch needs Java 21 -->
+```java
 if (result instanceof Outcome.Failure<Void> f && f.cause() instanceof PaymentError pe) {
     switch (pe) {
         case PaymentError.InsufficientFunds e ->
@@ -155,6 +169,22 @@ if (result instanceof Outcome.Failure<Void> f && f.cause() instanceof PaymentErr
     }
 }
 ```
+
+A cause that carries an exception can publish it through `exception()`:
+
+```java
+import cz.gil.outcome.*;
+import java.io.IOException;
+import java.util.Optional;
+
+record GatewayError(String message, IOException failure) implements Cause {
+    @Override
+    public Optional<Throwable> exception() { return Optional.of(failure); }
+}
+```
+
+> **Note:** Do not name a record component `exception`, unless its type is `Optional<Throwable>`. Its
+> accessor would clash with `Cause.exception()` and the record would not compile.
 
 ---
 
@@ -184,7 +214,7 @@ Outcome<Integer> parsed  = Outcome.of(() -> Integer.parseInt("42"));   // Succes
 Outcome<Integer> invalid = Outcome.of(() -> Integer.parseInt("oops")); // Failure(ExceptionalCause)
 
 // Fatal throwables (InterruptedException, LinkageError, ThreadDeath, VirtualMachineError)
-// are rethrown immediately — never wrapped in Failure.
+// are rethrown immediately — never wrapped in Failure. This holds for every operation of Outcome.
 
 // narrow — safe covariant cast (advanced use)
 Outcome<? extends Number> wide = Outcome.success(42);
@@ -231,9 +261,35 @@ Outcome<String> passed = ok.filter(
 // Success("hello")
 ```
 
+An exception thrown by one of these functions is captured as a `Failure`. For `mapCause` and
+`flatMapCause` the new exception replaces the original cause, because translating a cause is what they
+are for.
+
+The parameters are `Outcome.CheckedFunction`, `CheckedPredicate`, `CheckedConsumer` and
+`CheckedSupplier`, so a lambda may throw a checked exception. Each of them extends the matching interface
+of `java.util.function`, so you can keep one in a variable and pass it to any other API as well:
+
+```java
+import cz.gil.outcome.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.stream.Stream;
+
+// The method to implement is applyChecked; getChecked, acceptChecked and testChecked for the others
+Outcome.CheckedFunction<Path, String> read = Files::readString;
+
+Outcome<String> content = Outcome.success(Path.of("data.txt")).map(read);  // an IOException becomes a Failure
+Stream<String> all = Stream.of(Path.of("a.txt"), Path.of("b.txt")).map(read);  // here it is thrown, unwrapped
+```
+
 ### 2.3 Side effects
 
-All side-effect methods return `this` for chaining. They do not change the outcome value.
+All side-effect methods return `this` for chaining. They do not change the outcome, unless the action
+throws:
+
+- `peek` and `tap` on a `Success`: the result is a `Failure` with the thrown exception.
+- `peekCause` and `tap` on a `Failure`: the original cause is kept. The result is a `Failure` with a
+  `CompositeCause` of the original cause, which comes first, and the thrown exception.
 
 ```java
 import cz.gil.outcome.*;
@@ -290,11 +346,21 @@ Outcome<String> stillFail = fail.recoverWith(
 // orElse — on Failure, evaluates and returns the alternative Outcome; no-op on Success
 Outcome<String> other = fail.orElse(() -> Outcome.success("alternative")); // Success("alternative")
 Outcome<String> same  = ok.orElse(() -> Outcome.success("alternative"));   // Success("hello")
+
+// orElse with an Outcome that already exists
+Outcome<String> cached = Outcome.success("cached");
+Outcome<String> fromCache = fail.orElse(cached); // Success("cached")
 ```
+
+If the function or supplier throws, the new exception replaces the original cause. To keep both, build
+the cause yourself with `Cause.all(original, Cause.of(thrown))`.
 
 ### 2.5 Terminal operations
 
-`fold` is the primary catamorphism. **Important:** `fold()` returns `Outcome<R>`, not `R` directly.
+`fold` is the primary catamorphism: one function per state, and the result is the value itself, not
+wrapped in an `Outcome`. It leaves the `Outcome` world, so nothing is captured: an exception thrown by
+either function propagates to the caller unchanged. A lambda that throws a checked exception does not
+compile here; use `map` and `recover` for it.
 
 ```java
 import cz.gil.outcome.*;
@@ -302,24 +368,24 @@ import cz.gil.outcome.*;
 Outcome<String> ok   = Outcome.success("hello");
 Outcome<String> fail = Outcome.failure(Cause.of("not found"));
 
-// fold — applies the appropriate mapper; result is wrapped in Outcome<R>
-Outcome<Integer> lenOk   = ok.fold(
+// fold — applies the function that matches the state and returns its result
+int lenOk = ok.fold(
     cause -> 0,           // called on Failure
     String::length        // called on Success
 );
-// Success(5)
+// 5
 
-Outcome<Integer> lenFail = fail.fold(
+int lenFail = fail.fold(
     cause -> 0,
     String::length
 );
-// Success(0) — fold ALWAYS produces a Success wrapping the returned value
+// 0
 
-// getOrElse — unwraps value or returns default (not an Outcome, returns T directly)
+// getOrElse — unwraps value or returns default
 String value   = ok.getOrElse("n/a");   // "hello"
 String missing = fail.getOrElse("n/a"); // "n/a"
 
-// getOrElseGet — unwraps or computes default (inherited from Vavr Value<T>)
+// getOrElse with a supplier — unwraps or computes the default (inherited from Vavr Value<T>)
 String computed = fail.getOrElse(() -> "default value"); // "default value"
 
 // get — inherited from Value<T>; throws on Failure (use with care)
@@ -341,6 +407,9 @@ System.out.println(ok.isFailure());   // false
 System.out.println(ok.isEmpty());     // false (isEmpty == isFailure for Outcome)
 System.out.println(fail.isEmpty());   // true
 
+// causeOption() — the cause without a cast: Some on Failure, None on Success
+String reason = fail.causeOption().map(Cause::message).getOrElse("no error"); // "oops"
+
 // instanceof pattern matching (Java 16+)
 if (ok instanceof Outcome.Success<String> s) {
     System.out.println("Value: " + s.value()); // "Value: hello"
@@ -349,8 +418,12 @@ if (ok instanceof Outcome.Success<String> s) {
 if (fail instanceof Outcome.Failure<String> f) {
     System.out.println("Cause: " + f.cause().message()); // "Cause: oops"
 }
+```
 
-// Switch expression with sealed subtypes (Java 21+)
+A `switch` over the sealed subtypes needs no `default` branch (Java 21+):
+
+<!-- doc-example: skip pattern matching for switch needs Java 21 -->
+```java
 String msg = switch (ok) {
     case Outcome.Success<String> s -> "Got: " + s.value();
     case Outcome.Failure<String> f -> "Error: " + f.cause().message();
@@ -365,6 +438,7 @@ import cz.gil.outcome.*;
 import io.vavr.control.Either;
 import io.vavr.control.Try;
 import io.vavr.control.Option;
+import io.vavr.control.Validation;
 import java.util.concurrent.ForkJoinPool;
 
 Outcome<String> ok   = Outcome.success("hello");
@@ -380,9 +454,13 @@ Try<String> failure = fail.toTry();                    // Try.failure(CauseExcep
 // failure.getCause() instanceof CauseException
 // ((CauseException) failure.getCause()).cause().message() == "oops"
 
+// toValidation() — Valid on Success, Invalid on Failure
+Validation<Cause, String> valid   = ok.toValidation();    // Valid("hello")
+Validation<Cause, String> invalid = fail.toValidation();  // Invalid(SimpleCause("oops"))
+
 // toOption() — Some on Success, None on Failure (inherited from Vavr Value<T> default, not overridden)
 Option<String> some = ok.toOption();    // Some("hello")
-Option<String> none = fail.toOption();  // None — Cause is lost (unlike toEither/toTry)
+Option<String> none = fail.toOption();  // None — Cause is lost (unlike toEither/toTry/toValidation)
 
 // toAsync() — lifts to immediately-completed AsyncOutcome (no executor needed)
 AsyncOutcome<String> async = ok.toAsync();
@@ -391,13 +469,18 @@ AsyncOutcome<String> async = ok.toAsync();
 AsyncOutcome<String> asyncOnPool = ok.toAsync(ForkJoinPool.commonPool());
 ```
 
+> **Note:** `toEither()`, `toTry()` and `toValidation()` without an argument keep the cause. The
+> conversions inherited from Vavr that take a replacement (`toEither(left)`, `toTry(supplier)`,
+> `toValidation(invalid)`) return that replacement on a `Failure` and drop the cause.
+
 ---
 
 ## 3. AsyncOutcome&lt;T&gt; — Asynchronous Results
 
 `AsyncOutcome<T>` wraps a `CompletableFuture<Outcome<T>>`. The internal future **never
-completes exceptionally** — all errors from user-supplied code are captured as
-`Failure(Cause.of(throwable))`.
+completes exceptionally** and never with null. An exception from user-supplied code, a failed or
+cancelled source future, a task rejected by an executor and a null where an `Outcome` or a future was
+expected are all captured as a `Failure`.
 
 ### 3.1 Factories
 
@@ -431,13 +514,68 @@ AsyncOutcome<String> fromOutcome = AsyncOutcome.supplyOutcome(
     () -> Outcome.of(() -> fetchFromDatabase()),
     ForkJoinPool.commonPool()
 );
+
+// fromOutcome — lifts an Outcome you already have; the same as outcome.toAsync()
+AsyncOutcome<Integer> lifted = AsyncOutcome.fromOutcome(Outcome.of(() -> Integer.parseInt("42")));
+
+// fromCompletableFuture — wraps a future that already holds an Outcome, without nesting it
+CompletableFuture<Outcome<String>> holdsOutcome = CompletableFuture.completedFuture(Outcome.success("hello"));
+AsyncOutcome<String> unnested = AsyncOutcome.fromCompletableFuture(holdsOutcome);
+
+// narrow — safe covariant cast
+AsyncOutcome<Number> number = AsyncOutcome.narrow(lifted);
 ```
+
+`of` removes the `CompletionException` and `ExecutionException` that futures put around an exception, so
+the cause holds the original one. The `errorMapper` of `of(future, errorMapper)` receives it unwrapped too.
+A cancelled source gives a `Failure` whose `exception()` is the `CancellationException`.
+
+`supply` and `supplyOutcome` take a plain `Supplier`, so their lambda cannot throw a checked exception.
+Store it in an `Outcome.CheckedSupplier` first, which is a `Supplier`:
+
+```java
+import cz.gil.outcome.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.concurrent.*;
+
+Outcome.CheckedSupplier<String> read = () -> Files.readString(Path.of("data.txt"));
+AsyncOutcome<String> content = AsyncOutcome.supply(read, ForkJoinPool.commonPool());
+// an IOException becomes a Failure
+```
+
+#### Completing by hand: `promise()`
+
+For an API that reports its result through a callback, create a `Promise`. Give its `outcome()` to the
+consumer and complete it from the callback:
+
+```java
+import cz.gil.outcome.*;
+import java.time.Duration;
+
+AsyncOutcome<String> send(String request) {
+    AsyncOutcome.Promise<String> promise = AsyncOutcome.promise();
+    client.send(request,
+        reply -> promise.succeed(reply),
+        error -> promise.fail(Cause.of(error)));
+    return promise.outcome().timeout(Duration.ofSeconds(5), Cause.of("no reply"));
+}
+```
+
+The first completion wins and returns `true`; every later one returns `false` and changes nothing. All
+methods of a promise are safe to call from any thread. An outcome whose promise is never completed stays
+pending, so bound it with `timeout`.
 
 ### 3.2 Executor model
 
 Every chaining operation that can run user-supplied code has two overloads:
 
 ```java
+import cz.gil.outcome.*;
+import java.util.concurrent.ForkJoinPool;
+
+AsyncOutcome<String> async = AsyncOutcome.supply(() -> fetchFromDatabase(), ForkJoinPool.commonPool());
+
 // Without executor — continuation runs on the thread that completes the upstream stage
 AsyncOutcome<Integer> len = async.map(String::length);
 
@@ -445,12 +583,18 @@ AsyncOutcome<Integer> len = async.map(String::length);
 AsyncOutcome<Integer> lenOnPool = async.map(String::length, ForkJoinPool.commonPool());
 ```
 
-**Why this matters:** Unlike `CompletableFuture.thenApply()` (which may use `ForkJoinPool`
-silently), `AsyncOutcome` never picks an executor on your behalf. Without an explicit `Executor`,
-the continuation runs on whatever thread completes the upstream stage — which could be the
-calling thread for already-completed instances, or the executor thread for pending ones.
+**Why this matters:** Unlike `CompletableFuture`, whose `supplyAsync(supplier)` and `thenApplyAsync(fn)`
+use the common `ForkJoinPool` silently, `AsyncOutcome` never picks an executor on your behalf. Without
+an explicit `Executor`, the continuation runs on whatever thread completes the upstream stage — which
+could be the calling thread for already-completed instances, the executor thread for pending ones, or
+the JDK's delay-scheduler thread after a [timeout](#37-timeout).
 Choose the explicit overload whenever thread affinity matters (e.g., non-thread-safe resources,
 I/O, or avoiding ForkJoinPool saturation).
+
+**Rejected tasks:** An executor may refuse a task, for example after `shutdown()`. The
+`RejectedExecutionException` is never thrown to the caller: the result is
+`Failure(Cause.of(rejection))`. If the `AsyncOutcome` the operation was called on had already failed, its
+cause is kept: `Failure(Cause.all(cause, Cause.of(rejection)))`.
 
 ### 3.3 Transformations
 
@@ -490,13 +634,37 @@ AsyncOutcome<String> fromFutureOnPool = ok.mapAsync(
     s -> CompletableFuture.supplyAsync(s::toUpperCase, pool), pool
 );
 
-// flatMapAsync — Success value → AsyncOutcome<U>; uses thenCompose internally
+// flatMapAsync — Success value → AsyncOutcome<U>
 // Unlike flatMap (which takes Outcome-returning function), flatMapAsync takes
 // an AsyncOutcome-returning function — use when the mapping is itself async.
 AsyncOutcome<String> fromFutureAsync = ok.flatMapAsync(
     s -> AsyncOutcome.supply(s::toUpperCase, pool)
 );
+
+// mapCause — transforms the failure cause; no-op on Success
+AsyncOutcome<String> enriched = fail.mapCause(c -> Cause.of("lookup error: " + c.message()));
+// async Failure("lookup error: oops")
+
+// flatMapCause — failure cause → Outcome<T>; no-op on Success
+AsyncOutcome<String> translated = fail.flatMapCause(c -> Outcome.success("default"));
+// async Success("default")
+
+// filter — a value that does not match becomes a Failure with the supplied Cause
+AsyncOutcome<String> filtered = ok.filter(
+    s -> s.length() > 10, () -> Cause.of("string too short")
+);
+// async Failure("string too short")
 ```
+
+Each of these has an overload with a trailing `Executor`. Which one to use depends on what your function
+returns:
+
+| Your function returns | On success | On failure |
+|-----------------------|------------|------------|
+| a plain value | `map` | `recover` |
+| `CompletableFuture` | `mapAsync` | `recoverAsync` |
+| `Outcome` | `flatMap` | `recoverWith` |
+| `AsyncOutcome` | `flatMapAsync` | `recoverWithAsync` |
 
 ### 3.4 Side effects
 
@@ -526,6 +694,9 @@ ok.tap(
 ).join(); // prints "ok: hello"
 ```
 
+An action that throws has the same effect as on `Outcome` (section 2.3): on a `Failure` the original cause
+is kept and comes first.
+
 ### 3.5 Recovery
 
 ```java
@@ -543,12 +714,28 @@ Outcome<String> noOp      = ok.recover(c -> "default").join();   // Success("hel
 // recover with executor
 fail.recover(c -> "default", pool).join();
 
-// recoverWith — Failure → AsyncOutcome returned by f
-fail.recoverWith(c -> AsyncOutcome.success("fallback")).join(); // Success("fallback")
+// recoverWith — Failure → Outcome returned by f; f decides whether the recovery succeeds
+fail.recoverWith(c -> c.message().equals("not found")
+    ? Outcome.success("fallback")
+    : Outcome.failure(c)).join(); // Success("fallback")
+
+// recoverAsync — Failure → value of the CompletableFuture returned by f
+fail.recoverAsync(c -> CompletableFuture.supplyAsync(() -> "from replica", pool)).join();
+// Success("from replica")
+
+// recoverWithAsync — Failure → AsyncOutcome returned by f
+fail.recoverWithAsync(c -> AsyncOutcome.supply(() -> "from replica", pool)).join();
+// Success("from replica")
 
 // orElse — on Failure, evaluates and returns the alternative AsyncOutcome
 fail.orElse(() -> AsyncOutcome.success("alternative")).join();  // Success("alternative")
+
+// orElse with an AsyncOutcome — it is already running, but its result is used only on Failure
+AsyncOutcome<String> replica = AsyncOutcome.supply(() -> "from replica", pool);
+fail.orElse(replica).join(); // Success("from replica")
 ```
+
+If the function throws, or the future it returned fails, the new exception replaces the original cause.
 
 ### 3.6 Terminal operations
 
@@ -560,7 +747,8 @@ import java.util.concurrent.*;
 AsyncOutcome<String> ok   = AsyncOutcome.success("hello");
 AsyncOutcome<String> fail = AsyncOutcome.failure(Cause.of("oops"));
 
-// fold — applies the appropriate mapper; returns AsyncOutcome<R>
+// fold — applies the appropriate mapper; returns AsyncOutcome<R>, because the result is not known yet.
+// Unlike Outcome.fold, an exception thrown by a mapper is captured as a Failure.
 AsyncOutcome<Integer> folded = ok.fold(
     cause -> 0,
     String::length
@@ -580,6 +768,9 @@ AsyncOutcome<Integer> foldedOnPool = ok.fold(
     ForkJoinPool.commonPool()
 );
 
+// isDone() — is the result known? Does not block; a Failure is a result too
+boolean done = ok.isDone(); // true
+
 // join() — blocks indefinitely; never throws; returns Outcome<T>
 Outcome<String> sync = ok.join();   // Success("hello")
 Outcome<String> syncF = fail.join(); // Failure("oops")
@@ -588,13 +779,15 @@ Outcome<String> syncF = fail.join(); // Failure("oops")
 Outcome<String> timedOk = ok.join(Duration.ofSeconds(5)); // Success("hello")
 
 // Slow async that exceeds the timeout
-AsyncOutcome<String> slow = AsyncOutcome.supply(
-    () -> { Thread.sleep(10_000); return "result"; },
-    ForkJoinPool.commonPool()
-);
+Outcome.CheckedSupplier<String> compute = () -> { Thread.sleep(10_000); return "result"; };
+AsyncOutcome<String> slow = AsyncOutcome.supply(compute, ForkJoinPool.commonPool());
 Outcome<String> timedOut = slow.join(Duration.ofMillis(100));
 // Failure(SimpleCause("Timeout after PT0.1S"))
 ```
+
+`join(Duration)` with a zero or negative duration does not wait: it returns the result if there is one,
+else the timeout failure. If the waiting thread is interrupted, the result is a `Failure` with the
+`InterruptedException` and the thread stays interrupted.
 
 ### 3.7 Timeout
 
@@ -622,6 +815,12 @@ Outcome<String> syncResult = withTimeout.join();
 > finishes before the deadline, its result is preserved; if the timeout fires first, the result
 > is `Failure(timeoutCause)`. The original underlying computation continues running either way.
 
+> **Threads after a timeout:** When the timeout fires, it completes the result on the JDK's shared
+> delay-scheduler thread, so later operations without an executor may run on that thread. Give them an
+> executor if they take long or block.
+
+`timeout` accepts any duration that is not negative; a negative one throws `IllegalArgumentException`.
+
 ### 3.8 Conversions
 
 ```java
@@ -640,42 +839,38 @@ CompletionStage<String> failStage = fail.toCompletionStage();
 // ExecutionException.getCause() instanceof CauseException
 // ((CauseException) ...).cause().message() == "oops"
 
-// toCompletableFuture() — returns CompletableFuture<Outcome<T>> — lossless; full Outcome preserved
+// toCompletableFuture() — returns CompletableFuture<Outcome<T>> — lossless; an independent copy
 CompletableFuture<Outcome<String>> raw = ok.toCompletableFuture();
 Outcome<String> result = raw.get(); // Success("hello"), no exception thrown
 ```
 
-### 3.9 Trace logging
+### 3.9 Cancellation, fatal errors, logging
 
-`AsyncOutcome` emits `TRACE`-level log messages via SLF4J. SLF4J is an **optional** dependency
-(provided scope) — if no binding is present at runtime, all log calls are silently discarded at
-zero cost.
+**Cancellation is not propagated to a source future.** A timeout, a fail-fast combinator that already has
+its result or a cancelled copy from `toCompletableFuture()` leaves the source running. Keep a reference
+to the source and cancel it yourself:
 
-Log format:
+```java
+import cz.gil.outcome.*;
+import java.time.Duration;
+import java.util.concurrent.*;
 
-```
-operation=<method> stage=<phase> [key=value ...]
-```
+CompletableFuture<String> source = CompletableFuture.supplyAsync(
+    () -> callExternalApi(), ForkJoinPool.commonPool());
 
-Example entries:
-
-```
-operation=supply  stage=executor_handoff  executor=ForkJoinPool
-operation=map     stage=failure_capture   cause_type=IOException  message=disk full
-```
-
-To enable trace output, add a binding to your runtime classpath, e.g. with Maven:
-
-```xml
-<dependency>
-    <groupId>org.slf4j</groupId>
-    <artifactId>slf4j-simple</artifactId>
-    <version>2.0.16</version>
-    <scope>test</scope>
-</dependency>
+Outcome<String> result = AsyncOutcome.of(source).join(Duration.ofSeconds(3));
+if (!source.isDone()) {
+    source.cancel(true); // completes the source; CompletableFuture does not interrupt the running task
+}
 ```
 
-Only `AsyncOutcome` emits trace logs. `Outcome<T>` is synchronous and has no logging.
+In the other direction, a source that is cancelled gives a `Failure` with the `CancellationException`.
+
+**Fatal errors are captured.** `Outcome` rethrows `OutOfMemoryError` and the like to its caller.
+`AsyncOutcome` has no caller to rethrow to, and a future that never completes would be worse, so it
+captures them as a `Failure`.
+
+**The library does not log.** Use `peek`, `peekCause` or `tap` with the logger of your application.
 
 ---
 
@@ -686,7 +881,7 @@ They are available as static methods on both `Outcome` and `AsyncOutcome`.
 
 ### 4.1 Fail-fast combinators
 
-Stop at the first failure; remaining computations are not evaluated.
+The first failure is the result. `Outcome.traverse` does not map the elements after it.
 
 ```java
 import cz.gil.outcome.*;
@@ -698,7 +893,7 @@ Outcome<Integer> b = Outcome.success(42);
 Outcome<io.vavr.Tuple2<String, Integer>> zipped = Outcome.zip(a, b);
 // Success(Tuple2("hello", 42))
 
-Outcome<String> c = Outcome.failure(Cause.of("c failed"));
+Outcome<Integer> c = Outcome.failure(Cause.of("c failed"));
 Outcome<io.vavr.Tuple2<String, Integer>> failedZip = Outcome.zip(a, c);
 // Failure("c failed") — short-circuits, returns the first Failure found
 
@@ -744,7 +939,21 @@ AsyncOutcome<Integer> asyncB = AsyncOutcome.success(42);
 AsyncOutcome<io.vavr.Tuple2<String, Integer>> asyncZipped = AsyncOutcome.zip(asyncA, asyncB);
 Outcome<io.vavr.Tuple2<String, Integer>> result = asyncZipped.join();
 // Success(Tuple2("hello", 42))
+
+// A failure is the result at once, without waiting for the other inputs
+AsyncOutcome<String> pending = AsyncOutcome.of(new CompletableFuture<>()); // never completes
+AsyncOutcome<Integer> failed = AsyncOutcome.failure(Cause.of("b failed"));
+AsyncOutcome.zip(pending, failed).join(); // Failure("b failed")
 ```
+
+`zip`, `sequence` and `traverse` of `AsyncOutcome` complete as soon as any input fails:
+
+- The first input to fail decides the result. Among inputs that have already failed at the call, the
+  leftmost wins.
+- The other inputs keep running; nothing is cancelled.
+- If all succeed, the values are in input order. An empty `sequence` gives a `Success` of an empty `Seq`.
+- `traverse` stops at the first element whose function throws or returns null: that element is the failure
+  and the later ones are not started.
 
 ### 4.2 Accumulating combinators
 
@@ -791,7 +1000,8 @@ Outcome<Seq<Integer>> validated = Outcome.traverseAccumulating(
 // Failure(CompositeCause([invalid id: -2, invalid id: -4]))
 ```
 
-**AsyncOutcome accumulating combinators** — same signatures with `AsyncOutcome`:
+**AsyncOutcome accumulating combinators** — same signatures with `AsyncOutcome`. They wait for all inputs
+and keep every cause, that of a cancelled input included:
 
 ```java
 import cz.gil.outcome.*;
@@ -814,17 +1024,19 @@ import java.util.concurrent.*;
 
 Executor pool = ForkJoinPool.commonPool();
 
-AsyncOutcome<String> fast = AsyncOutcome.supply(
-    () -> { Thread.sleep(10); return "fast"; }, pool
-);
-AsyncOutcome<String> slow = AsyncOutcome.supply(
-    () -> { Thread.sleep(500); return "slow"; }, pool
-);
+Outcome.CheckedSupplier<String> shortTask = () -> { Thread.sleep(10); return "fast"; };
+Outcome.CheckedSupplier<String> longTask = () -> { Thread.sleep(500); return "slow"; };
+
+AsyncOutcome<String> fast = AsyncOutcome.supply(shortTask, pool);
+AsyncOutcome<String> slow = AsyncOutcome.supply(longTask, pool);
 AsyncOutcome<String> failing = AsyncOutcome.failure(Cause.of("service down"));
 
 // firstSuccess — resolves with the first Success; if ALL fail, accumulates all causes
 AsyncOutcome<String> winner = AsyncOutcome.firstSuccess(failing, fast, slow);
 Outcome<String> result = winner.join(); // Success("fast")
+
+// firstSuccess also takes a collection
+AsyncOutcome<String> fromList = AsyncOutcome.firstSuccess(java.util.List.of(failing, fast, slow));
 
 // All failing → Failure with all accumulated causes
 AsyncOutcome<String> allFail = AsyncOutcome.firstSuccess(
@@ -925,7 +1137,22 @@ Outcome<String> wrapped = Outcome.fromTry(rawFail);
 // Failure(ExceptionalCause("boom"))
 ```
 
-### 5.4 Option interop
+### 5.4 Validation interop
+
+```java
+import cz.gil.outcome.*;
+import io.vavr.control.Validation;
+
+Outcome<String> fail = Outcome.failure(Cause.of("name is blank"));
+
+// Outcome → Validation: Valid(value) or Invalid(cause)
+Validation<Cause, String> invalid = fail.toValidation();
+
+// Validation → Outcome, through Either
+Outcome<String> back = Outcome.fromEither(invalid.toEither()); // Failure("name is blank")
+```
+
+### 5.5 Option interop
 
 ```java
 import cz.gil.outcome.*;
@@ -975,8 +1202,9 @@ CompletionStage<String> stage = ok.toCompletionStage();
 stage.thenAccept(v -> System.out.println("Got: " + v)); // "Got: hello"
 
 // Failure case — CompletionStage integration pattern
+// The JDK hands the CauseException over inside a CompletionException, hence getCause()
 fail.toCompletionStage().exceptionally(ex -> {
-    if (ex instanceof CauseException ce) {
+    if (ex.getCause() instanceof CauseException ce) {
         Cause cause = ce.cause();
         System.err.println("Typed error: " + cause.message()); // "not found"
     }
@@ -991,8 +1219,10 @@ CompletionStage<String> pipeline = ok.toCompletionStage()
 
 ### 6.2 toCompletableFuture()
 
-Returns `CompletableFuture<Outcome<T>>` — the underlying future with the full `Outcome`
-preserved. This future **never completes exceptionally** for user-code errors.
+Returns `CompletableFuture<Outcome<T>>` with the full `Outcome` preserved. This future **never completes
+exceptionally** by itself. Every call returns an independent copy: cancelling, completing or obtruding it
+affects neither the `AsyncOutcome` nor anything derived from it. `AsyncOutcome.fromCompletableFuture` is
+the way back.
 
 ```java
 import cz.gil.outcome.*;
@@ -1049,9 +1279,9 @@ AsyncOutcome<String> failing = AsyncOutcome.failure(Cause.of("not found"));
 
 failing.toCompletionStage()
     .exceptionally(throwable -> {
-        // throwable may be wrapped in ExecutionException when using .get()
-        Throwable actual = throwable instanceof ExecutionException ee
-            ? ee.getCause()
+        // The JDK wraps the exception: CompletionException here and in join(), ExecutionException in get()
+        Throwable actual = throwable instanceof CompletionException && throwable.getCause() != null
+            ? throwable.getCause()
             : throwable;
 
         if (actual instanceof CauseException ce) {
@@ -1063,6 +1293,9 @@ failing.toCompletionStage()
         return "fallback";
     });
 ```
+
+You do not need this if the stage comes back to an `AsyncOutcome`: `AsyncOutcome.of` removes the wrappers
+and restores the original `Cause`.
 
 ---
 
@@ -1083,11 +1316,13 @@ import cz.gil.outcome.*;
 
 For Java Module System projects:
 
+<!-- doc-example: skip a directive of a module declaration, not code of a class -->
 ```java
 requires cz.gil.outcome;
 ```
 
-**Next steps** (coming in future releases):
-- Tutorial — step-by-step guide building a real feature from scratch
-- Migration patterns — migrating from `Optional`, `Try`, and checked exceptions
-- API cookbook — quick-reference recipes for common patterns
+**Next steps:**
+- [Tutorial](tutorial.md) — step-by-step guide building a real feature from scratch
+- [Migration patterns](migration.md) — migrating from `Try`, `Either` and `CompletableFuture`
+- [API cookbook](api-cookbook.md) — quick reference, one entry per method
+- [Examples](examples.md) — end-to-end examples

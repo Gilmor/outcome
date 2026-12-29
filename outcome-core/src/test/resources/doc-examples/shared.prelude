@@ -1,0 +1,17 @@
+// What the examples of all documents take for granted. Compiled by DocExamplesTest, never run.
+
+interface Log {
+    void info(String format, Object... arguments);
+    void warn(String format, Object... arguments);
+    void error(String format, Object... arguments);
+}
+
+/** An API that reports its result through callbacks. */
+interface CallbackClient {
+    void send(String request, java.util.function.Consumer<String> onReply, java.util.function.Consumer<Throwable> onError);
+}
+
+Log log;
+CallbackClient client;
+java.util.concurrent.ExecutorService executor;
+java.util.concurrent.ExecutorService pool;

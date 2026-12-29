@@ -1,0 +1,9 @@
+// The imports that the introduction of the cookbook names
+import io.vavr.*;
+import io.vavr.collection.*;
+import io.vavr.control.*;
+import java.io.IOException;
+import java.time.Duration;
+import java.util.concurrent.*;
+
+record User(String id, String name) {}

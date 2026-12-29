@@ -8,7 +8,9 @@ Quick-lookup reference for every public method in the Outcome library. Each entr
 
 > All examples assume: `import cz.gil.outcome.*;`
 >
-> Vavr types (`Seq`, `List`, `Either`, `Try`, `Option`, `Tuple`) require `import io.vavr.*;` and `import io.vavr.collection.*;`. When examples use `List.of(...)`, they refer to Vavr's `io.vavr.collection.List` unless stated otherwise. The API methods accept any `Iterable`, so `java.util.List` works too.
+> JDK types require `import java.io.IOException;`, `import java.time.Duration;` and `import java.util.concurrent.*;`. The names `pool` and `executor` stand for an `ExecutorService` of your application.
+>
+> Vavr types (`Seq`, `List`, `Either`, `Try`, `Option`, `Validation`, `Tuple2`) require `import io.vavr.*;`, `import io.vavr.collection.*;` and `import io.vavr.control.*;`. When examples use `List.of(...)`, they refer to Vavr's `io.vavr.collection.List` unless stated otherwise. The API methods accept any `Iterable`, so `java.util.List` works too.
 
 ---
 
@@ -51,6 +53,12 @@ assert cause instanceof Cause.ExceptionalCause;
 ```java
 Cause cause = Cause.of(new NullPointerException());
 assert cause.message().equals("java.lang.NullPointerException");
+```
+
+**Edge case — a CauseException gives back the cause it carries:**
+```java
+Cause original = Cause.of("not found");
+assert Cause.of(original.toException()) == original; // the same instance
 ```
 
 ---
@@ -136,6 +144,29 @@ assert cause.message().equals("not found");
 
 ---
 
+### `exception()`
+
+Returns the throwable behind the cause as a `java.util.Optional`, without a cast to `ExceptionalCause`.
+
+**Success path:**
+```java
+IOException io = new IOException("disk full");
+assert Cause.of(io).exception().get() == io;
+```
+
+**Failure path — no throwable behind the cause:**
+```java
+assert Cause.of("not found").exception().isEmpty();
+```
+
+**Edge case — a composite is empty, because it may hold several:**
+```java
+Cause composite = Cause.all(Cause.of("a"), Cause.of(new IOException("b")));
+assert composite.exception().isEmpty(); // ask composite's causes() instead
+```
+
+---
+
 ### `toException()`
 
 Converts a Cause to a CauseException for use in exception-based APIs.
@@ -172,7 +203,11 @@ sealed interface PaymentError extends Cause {
         @Override public String message() { return message + ": " + reason; }
     }
 }
+```
 
+**Matching on the variants (Java 21+):**
+<!-- doc-example: skip pattern matching for switch needs Java 21 -->
+```java
 Outcome<Receipt> result = processPayment(order);
 switch (result) {
     case Outcome.Success<Receipt> s -> handleSuccess(s.value());
@@ -185,6 +220,15 @@ switch (result) {
     }
 }
 ```
+
+**Edge case — a cause that carries an exception publishes it through `exception()`:**
+```java
+record GatewayError(String message, IOException failure) implements Cause {
+    @Override public java.util.Optional<Throwable> exception() { return java.util.Optional.of(failure); }
+}
+```
+
+> **Note:** Do not name a record component `exception`: its accessor clashes with `Cause.exception()`, unless the type of the component is `Optional<Throwable>`.
 
 ---
 
@@ -232,13 +276,13 @@ assert recovered == original;
 
 **Edge case — CompletionStage recovery:**
 ```java
-CompletionStage<User> stage = asyncOutcome.toCompletionStage();
-stage.exceptionally(ex -> {
-    if (ex instanceof CauseException ce) {
-        Cause cause = ce.cause();
-        // pattern match on cause type
+CompletionStage<String> stage = AsyncOutcome.<String>failure(Cause.of("not found")).toCompletionStage();
+CompletionStage<String> recovered = stage.exceptionally(ex -> {
+    // the JDK hands the exception over inside a CompletionException
+    if (ex.getCause() instanceof CauseException ce) {
+        return "recovered from " + ce.cause().message(); // or match on the type of the cause
     }
-    return fallback;
+    return "fallback";
 });
 ```
 
@@ -484,7 +528,7 @@ assert failure.isFailure();
 Cause original = Cause.of("not found");
 Try<String> roundTrip = Try.failure(new CauseException(original));
 Outcome<String> outcome = Outcome.fromTry(roundTrip);
-// original Cause is preserved, not double-wrapped
+assert outcome.causeOption().get() == original; // preserved, not double-wrapped
 ```
 
 ---
@@ -536,6 +580,13 @@ Outcome<Integer> fail = ok.map(s -> Integer.parseInt(s)); // NumberFormatExcepti
 assert fail.isFailure();
 ```
 
+**Edge case — the mapper may throw a checked exception, no cast needed:**
+```java
+Outcome<java.nio.file.Path> path = Outcome.success(java.nio.file.Path.of("missing.txt"));
+Outcome<String> content = path.map(p -> java.nio.file.Files.readString(p)); // IOException
+assert content.isFailure();
+```
+
 ---
 
 ### `flatMap(CheckedFunction)`
@@ -573,7 +624,7 @@ Transforms the failure cause. No-op on Success.
 ```java
 Outcome<String> fail = Outcome.failure(Cause.of("not found"));
 Outcome<String> mapped = fail.mapCause(c -> Cause.of("wrapped: " + c.message()));
-// cause message is now "wrapped: not found"
+assert mapped.causeOption().get().message().equals("wrapped: not found");
 ```
 
 **Failure path — no-op on success:**
@@ -581,6 +632,13 @@ Outcome<String> mapped = fail.mapCause(c -> Cause.of("wrapped: " + c.message()))
 Outcome<String> ok = Outcome.success("hello");
 Outcome<String> stillOk = ok.mapCause(c -> Cause.of("ignored"));
 assert stillOk.get().equals("hello");
+```
+
+**Edge case — the exception of a mapper that throws replaces the original cause:**
+```java
+Outcome<String> fail = Outcome.failure(Cause.of("not found"));
+Outcome<String> threw = fail.mapCause(c -> { throw new IOException("no translation"); });
+assert threw.causeOption().get().message().equals("no translation");
 ```
 
 ---
@@ -650,6 +708,13 @@ Outcome<String> fail = Outcome.failure(Cause.of("error"));
 fail.peek(v -> System.out.println("Got: " + v)); // does nothing
 ```
 
+**Edge case — an action that throws makes a Failure:**
+```java
+Outcome<String> ok = Outcome.success("hello");
+Outcome<String> fail = ok.peek(v -> { throw new IOException("log full"); });
+assert fail.causeOption().get().message().equals("log full");
+```
+
 ---
 
 ### `peekCause(CheckedConsumer)`
@@ -667,6 +732,13 @@ fail.peekCause(c -> System.err.println("Failed: " + c.message()));
 ```java
 Outcome<String> ok = Outcome.success("hello");
 ok.peekCause(c -> System.err.println("Failed: " + c.message())); // does nothing
+```
+
+**Edge case — an action that throws keeps the original cause, which comes first:**
+```java
+Outcome<String> fail = Outcome.failure(Cause.of("error"));
+Outcome<String> both = fail.peekCause(c -> { throw new IOException("log full"); });
+assert both.causeOption().get().message().equals("error; log full"); // CompositeCause
 ```
 
 ---
@@ -692,6 +764,8 @@ fail.tap(
     cause -> System.err.println("Failure: " + cause.message())
 ); // prints "Failure: error"
 ```
+
+> An action that throws behaves as in `peek` on success and as in `peekCause` on failure.
 
 ---
 
@@ -758,36 +832,81 @@ assert stillOk.get().equals("hello");
 
 ---
 
+### `orElse(Outcome)`
+
+Returns the given alternative on failure. Use it when the alternative already exists; use the supplier form when producing it costs something.
+
+**Success path:**
+```java
+Outcome<String> fallback = Outcome.success("fallback");
+Outcome<String> fail = Outcome.failure(Cause.of("not found"));
+assert fail.orElse(fallback).get().equals("fallback");
+```
+
+**Failure path — no-op on success:**
+```java
+Outcome<String> fallback = Outcome.success("fallback");
+Outcome<String> ok = Outcome.success("hello");
+assert ok.orElse(fallback).get().equals("hello");
+```
+
+---
+
 ## Outcome -- Terminal
 
-### `fold(CheckedFunction, CheckedFunction)`
+### `fold(Function, Function)`
 
-Catamorphism. Applies the appropriate mapper and wraps the result in a new Outcome.
+Catamorphism. Applies the function that matches the state and returns its result.
 
-> **Important:** `fold()` returns `Outcome<R>`, NOT `R`.
+> **Important:** `fold()` returns the value itself, NOT an `Outcome`.
 
 **Success path:**
 ```java
 Outcome<String> ok = Outcome.success("hello");
-Outcome<Integer> folded = ok.fold(cause -> -1, String::length);
-assert folded.get() == 5;
+int length = ok.fold(cause -> -1, String::length);
+assert length == 5;
 ```
 
 **Failure path:**
 ```java
 Outcome<String> fail = Outcome.failure(Cause.of("error"));
-Outcome<Integer> folded = fail.fold(cause -> -1, String::length);
-assert folded.get() == -1;
+int length = fail.fold(cause -> -1, String::length);
+assert length == -1;
 ```
 
-**Edge case — unwrapping the result:**
+**Edge case — an exception propagates to the caller, nothing is captured:**
 ```java
-Outcome<String> result = Outcome.success("hello");
-Outcome<String> dto = result.fold(
-    cause -> "error: " + cause.message(),
-    value -> "ok: " + value
-);
-String unwrapped = dto.get(); // "ok: hello"
+Outcome<String> ok = Outcome.success("hello");
+ok.fold(cause -> -1, value -> Integer.parseInt(value)); // throws NumberFormatException
+```
+
+**Edge case — a lambda that throws a checked exception does not compile:**
+<!-- doc-example: skip shows a compile error on purpose -->
+```java
+Outcome<java.nio.file.Path> path = Outcome.success(java.nio.file.Path.of("data.txt"));
+String text = path.fold(cause -> "", p -> java.nio.file.Files.readString(p)); // compile error: IOException
+
+// Capture it with map first
+String content = path.map(p -> java.nio.file.Files.readString(p)).fold(cause -> "", s -> s);
+```
+
+---
+
+### `causeOption()`
+
+Returns the failure cause as a Vavr Option, without a cast to `Outcome.Failure`.
+
+**Success path:**
+```java
+Outcome<String> fail = Outcome.failure(Cause.of("not found"));
+String message = fail.causeOption().map(Cause::message).getOrElse("no error");
+assert message.equals("not found");
+```
+
+**Failure path — None on success:**
+```java
+Outcome<String> ok = Outcome.success("hello");
+assert ok.causeOption().isEmpty();
 ```
 
 ---
@@ -809,7 +928,7 @@ Outcome<String> fail = Outcome.failure(Cause.of("error"));
 fail.get(); // throws NoSuchElementException
 ```
 
-**Edge case — safe alternatives:** See [Value\<T\> inherited methods](#valuet-inherited--getorelset--getorelsegsupplier--tojavaoptional--isempty--iterator) below.
+**Edge case — safe alternatives:** `getOrElse` and `toJavaOptional`, see the methods inherited from `Value<T>` below, or `fold` above.
 
 ---
 
@@ -833,15 +952,15 @@ assert !fail.isSuccess();
 
 ---
 
-### Value\<T\> inherited — `getOrElse(T)` / `getOrElseGet(Supplier)` / `toJavaOptional()` / `isEmpty()` / `iterator()`
+### Value\<T\> inherited — `getOrElse(T)` / `getOrElse(Supplier)` / `toJavaOptional()` / `isEmpty()` / `iterator()`
 
 Outcome implements Vavr's `Value<T>` contract. These methods are inherited, not overridden.
 
-**`getOrElse` / `getOrElseGet`:**
+**`getOrElse`:**
 ```java
 Outcome<String> fail = Outcome.failure(Cause.of("error"));
-String safe = fail.getOrElse("default");          // "default"
-String lazy = fail.getOrElseGet(() -> "computed"); // "computed"
+String safe = fail.getOrElse("default");           // "default"
+String lazy = fail.getOrElse(() -> "computed");    // "computed"
 
 Outcome<String> ok = Outcome.success("hello");
 String value = ok.getOrElse("default");            // "hello"
@@ -874,7 +993,7 @@ Outcome<String> fail = Outcome.failure(Cause.of("error"));
 assert !fail.iterator().hasNext(); // empty iterator
 ```
 
-> **Note:** `getOrElseGet(Function<Cause, T>)` does NOT exist — only `getOrElseGet(Supplier<T>)` from Vavr's Value contract.
+> **Note:** There is no `getOrElseGet`. To compute the default from the cause, use `fold(cause -> …, value -> value)`.
 
 ---
 
@@ -923,6 +1042,33 @@ assert tryFail.getCause() instanceof CauseException;
 
 ---
 
+### `toValidation()`
+
+Converts to Vavr Validation. Success becomes Valid, Failure becomes Invalid.
+
+**Success path:**
+```java
+Outcome<String> ok = Outcome.success("hello");
+Validation<Cause, String> valid = ok.toValidation();
+assert valid.isValid();
+```
+
+**Failure path:**
+```java
+Outcome<String> fail = Outcome.failure(Cause.of("error"));
+Validation<Cause, String> invalid = fail.toValidation();
+assert invalid.getError().message().equals("error");
+```
+
+**Edge case — the conversions of Vavr that take a replacement drop the cause:**
+```java
+Outcome<String> fail = Outcome.failure(Cause.of("error"));
+Validation<String, String> replaced = fail.toValidation("replacement");
+assert replaced.getError().equals("replacement"); // the same holds for toEither(left) and toTry(supplier)
+```
+
+---
+
 ### `toAsync()`
 
 Lifts to an already-completed AsyncOutcome.
@@ -955,7 +1101,14 @@ AsyncOutcome<String> async = ok.toAsync(pool);
 assert async.join().get().equals("hello");
 ```
 
-**Failure path:** *(same as toAsync() but runs on the specified executor)*
+**Failure path — the executor rejects the task:**
+```java
+ExecutorService closed = Executors.newSingleThreadExecutor();
+closed.shutdown();
+AsyncOutcome<String> async = Outcome.success("hello").toAsync(closed); // nothing is thrown here
+Cause cause = async.join().causeOption().get();
+assert cause.exception().get() instanceof RejectedExecutionException;
+```
 
 ---
 
@@ -1054,7 +1207,7 @@ Outcome<Tuple2<String, Integer>> fail = Outcome.zipAccumulating(
     Outcome.failure(Cause.of("bad2"))
 );
 assert fail.isFailure();
-CompositeCause errors = (CompositeCause) ((Outcome.Failure<?>) fail).cause();
+CompositeCause errors = (CompositeCause) fail.causeOption().get();
 assert errors.causes().size() == 2; // both errors collected
 ```
 
@@ -1112,6 +1265,28 @@ assert fail.isFailure();
 
 ---
 
+## Outcome -- Checked Functional Interfaces
+
+### `CheckedFunction` / `CheckedConsumer` / `CheckedSupplier` / `CheckedPredicate`
+
+The parameter types of the operations above. Each extends the matching interface of `java.util.function`; the method to implement is `applyChecked`, `acceptChecked`, `getChecked` or `testChecked`, and it may throw a checked exception.
+
+**Success path — passed to a JDK API as well:**
+```java
+Outcome.CheckedFunction<String, Integer> parse = s -> Integer.parseInt(s);
+assert Outcome.success("42").map(parse).get() == 42;
+assert java.util.stream.Stream.of("1", "2").map(parse).toList().equals(java.util.List.of(1, 2));
+```
+
+**Failure path — captured by `Outcome`, thrown unwrapped by the inherited JDK method:**
+```java
+Outcome.CheckedSupplier<String> read = () -> { throw new IOException("disk full"); };
+assert Outcome.of(read).isFailure();
+read.get(); // throws the IOException itself, although get() does not declare it
+```
+
+---
+
 ## AsyncOutcome -- Factories
 
 ### `success(T)`
@@ -1160,11 +1335,28 @@ AsyncOutcome<String> ao = AsyncOutcome.of(cf);
 assert ao.join().isFailure();
 ```
 
+**Edge case — `CompletionException` and `ExecutionException` wrappers are removed:**
+```java
+IOException io = new IOException("timeout");
+CompletableFuture<String> cf = CompletableFuture.failedFuture(new CompletionException(io));
+Cause cause = AsyncOutcome.of(cf).join().causeOption().get();
+assert cause.exception().get() == io;
+```
+
+**Edge case — a cancelled source is a Failure; nothing cancels the source from here:**
+```java
+CompletableFuture<String> cf = new CompletableFuture<>();
+AsyncOutcome<String> ao = AsyncOutcome.of(cf);
+cf.cancel(true); // keep the reference to the source, AsyncOutcome has no cancel
+Cause cause = ao.join().causeOption().get();
+assert cause.exception().get() instanceof CancellationException;
+```
+
 ---
 
 ### `of(CompletableFuture, Function)`
 
-Wraps a CompletableFuture with a custom error mapper.
+Wraps a CompletableFuture with a custom error mapper. The mapper receives the original exception, without `CompletionException` and `ExecutionException` wrappers.
 
 **Success path:**
 ```java
@@ -1181,6 +1373,59 @@ Outcome<String> result = ao.join();
 assert result.isFailure();
 // cause message is "IO failed: timeout"
 ```
+
+---
+
+### `fromOutcome(Outcome)`
+
+Lifts an Outcome into an already-completed AsyncOutcome. The same as `outcome.toAsync()`, usable as a method reference.
+
+**Success path:**
+```java
+AsyncOutcome<Integer> ao = AsyncOutcome.fromOutcome(Outcome.of(() -> Integer.parseInt("42")));
+assert ao.join().get() == 42;
+```
+
+**Failure path:**
+```java
+AsyncOutcome<Integer> ao = AsyncOutcome.fromOutcome(Outcome.failure(Cause.of("error")));
+assert ao.join().isFailure();
+```
+
+---
+
+### `fromCompletableFuture(CompletableFuture<Outcome>)`
+
+Wraps a future that already holds an Outcome, without nesting it. The inverse of `toCompletableFuture()`.
+
+**Success path:**
+```java
+CompletableFuture<Outcome<String>> cf = CompletableFuture.completedFuture(Outcome.success("hello"));
+AsyncOutcome<String> ao = AsyncOutcome.fromCompletableFuture(cf);
+assert ao.join().get().equals("hello");
+```
+
+**Failure path — an exceptional completion is a Failure, as in `of`:**
+```java
+CompletableFuture<Outcome<String>> cf = CompletableFuture.failedFuture(new IOException("timeout"));
+AsyncOutcome<String> ao = AsyncOutcome.fromCompletableFuture(cf);
+assert ao.join().isFailure();
+```
+
+---
+
+### `narrow(AsyncOutcome)`
+
+Safe covariant cast helper.
+
+**Success path:**
+```java
+AsyncOutcome<Integer> ints = AsyncOutcome.success(42);
+AsyncOutcome<Number> numbers = AsyncOutcome.narrow(ints); // the same instance
+assert numbers.join().get().equals(42);
+```
+
+**Failure path:** *(N/A — type-safe cast)*
 
 ---
 
@@ -1206,6 +1451,22 @@ AsyncOutcome<String> ao = AsyncOutcome.supply(() -> {
 assert ao.join().isFailure();
 ```
 
+**Edge case — a checked exception needs a `CheckedSupplier`, which is a `Supplier`:**
+```java
+Outcome.CheckedSupplier<String> read = () -> java.nio.file.Files.readString(java.nio.file.Path.of("missing.txt"));
+AsyncOutcome<String> ao = AsyncOutcome.supply(read, pool);
+assert ao.join().isFailure(); // holds the IOException
+```
+
+**Edge case — a rejected task is a Failure, nothing is thrown to the caller:**
+```java
+ExecutorService closed = Executors.newSingleThreadExecutor();
+closed.shutdown();
+AsyncOutcome<String> ao = AsyncOutcome.supply(() -> "computed", closed);
+Cause cause = ao.join().causeOption().get();
+assert cause.exception().get() instanceof RejectedExecutionException;
+```
+
 ---
 
 ### `supplyOutcome(Supplier, Executor)`
@@ -1229,6 +1490,39 @@ AsyncOutcome<String> ao = AsyncOutcome.supplyOutcome(
 );
 assert ao.join().isFailure();
 ```
+
+---
+
+### `promise()`
+
+Creates an AsyncOutcome completed by hand, for callback APIs. `outcome()` is the consumer side and returns the same instance on every call; `succeed(T)` and `fail(Cause)` complete it.
+
+**Success path:**
+```java
+AsyncOutcome.Promise<String> promise = AsyncOutcome.promise();
+AsyncOutcome<Integer> length = promise.outcome().map(String::length);
+
+pool.execute(() -> promise.succeed("hello")); // typically called from a callback
+assert length.join().get() == 5;
+```
+
+**Failure path:**
+```java
+AsyncOutcome.Promise<String> promise = AsyncOutcome.promise();
+promise.fail(Cause.of(new IOException("connection lost")));
+assert promise.outcome().join().isFailure();
+```
+
+**Edge case — the first completion wins:**
+```java
+AsyncOutcome.Promise<String> promise = AsyncOutcome.promise();
+boolean first = promise.succeed("hello");
+boolean second = promise.fail(Cause.of("late"));
+assert first && !second;
+assert promise.outcome().join().get().equals("hello");
+```
+
+> An outcome whose promise is never completed stays pending. Bound it with `timeout`.
 
 ---
 
@@ -1332,6 +1626,72 @@ assert stillFail.join().isFailure();
 
 ---
 
+### `mapCause(CheckedFunction)`
+
+Transforms the failure cause. No-op on Success.
+
+**Success path:**
+```java
+AsyncOutcome<String> ao = AsyncOutcome.failure(Cause.of("not found"));
+AsyncOutcome<String> mapped = ao.mapCause(cause -> Cause.of("user: " + cause.message()));
+assert mapped.join().causeOption().get().message().equals("user: not found");
+```
+
+**Failure path — no-op on success:**
+```java
+AsyncOutcome<String> ao = AsyncOutcome.success("hello");
+AsyncOutcome<String> stillOk = ao.mapCause(cause -> Cause.of("ignored"));
+assert stillOk.join().get().equals("hello");
+```
+
+> Executor overload: `ao.mapCause(mapper, myExecutor)`
+
+---
+
+### `flatMapCause(CheckedFunction)`
+
+Chains on the failure cause with a function returning Outcome (sync). Can recover or re-fail.
+
+**Success path — recovery:**
+```java
+AsyncOutcome<String> ao = AsyncOutcome.failure(Cause.of("not found"));
+AsyncOutcome<String> recovered = ao.flatMapCause(cause -> Outcome.success("default"));
+assert recovered.join().get().equals("default");
+```
+
+**Failure path — no-op on success:**
+```java
+AsyncOutcome<String> ao = AsyncOutcome.success("hello");
+AsyncOutcome<String> stillOk = ao.flatMapCause(cause -> Outcome.success("ignored"));
+assert stillOk.join().get().equals("hello");
+```
+
+> Executor overload: `ao.flatMapCause(mapper, myExecutor)`
+
+---
+
+### `filter(CheckedPredicate, Supplier)`
+
+Keeps the success value if it matches the predicate, otherwise fails with the supplied cause.
+
+**Success path:**
+```java
+AsyncOutcome<Integer> ao = AsyncOutcome.success(42);
+AsyncOutcome<Integer> kept = ao.filter(n -> n > 0, () -> Cause.of("must be positive"));
+assert kept.join().get() == 42;
+```
+
+**Failure path — predicate rejects:**
+```java
+AsyncOutcome<Integer> ao = AsyncOutcome.success(42);
+AsyncOutcome<Integer> rejected = ao.filter(n -> n > 100, () -> Cause.of("too small"));
+assert rejected.join().causeOption().get().message().equals("too small");
+```
+
+> Executor overload: `ao.filter(predicate, causeSupplier, myExecutor)`
+
+---
+
 ## AsyncOutcome -- Timeout
 
 ### `timeout(Duration, Cause)`
@@ -1352,6 +1712,8 @@ AsyncOutcome<String> ao = AsyncOutcome.of(slow);
 AsyncOutcome<String> timed = ao.timeout(Duration.ofMillis(100), Cause.of("timeout!"));
 assert timed.join().isFailure(); // resolves to Failure after 100ms
 ```
+
+> When the timeout fires, it completes the result on the JDK's shared delay-scheduler thread. Later steps without an executor may run on that thread; give them an executor if they take long or block.
 
 ---
 
@@ -1381,7 +1743,7 @@ assert peeked.join().isFailure(); // action not invoked
 
 ### `peekCause(CheckedConsumer)`
 
-Executes an action on the failure cause asynchronously. Short-circuits on Success.
+Executes an action on the failure cause asynchronously. Short-circuits on Success. An action that throws keeps the original cause, which comes first in a `CompositeCause`.
 
 **Success path:**
 ```java
@@ -1453,29 +1815,81 @@ assert stillOk.join().get().equals("hello");
 
 ---
 
+### `recoverAsync(CheckedFunction)`
+
+Maps failure cause to a value with a function returning CompletableFuture.
+
+**Success path:**
+```java
+AsyncOutcome<String> ao = AsyncOutcome.failure(Cause.of("primary down"));
+AsyncOutcome<String> recovered = ao.recoverAsync(
+    cause -> CompletableFuture.supplyAsync(() -> "from replica", pool)
+);
+assert recovered.join().get().equals("from replica");
+```
+
+**Failure path — the failure of the returned future replaces the original cause:**
+```java
+AsyncOutcome<String> ao = AsyncOutcome.failure(Cause.of("primary down"));
+AsyncOutcome<String> reFailed = ao.recoverAsync(
+    cause -> CompletableFuture.failedFuture(new IOException("replica down"))
+);
+assert reFailed.join().causeOption().get().message().equals("replica down");
+```
+
+> Executor overload: `ao.recoverAsync(mapper, myExecutor)`
+
+---
+
 ### `recoverWith(CheckedFunction)`
 
-Maps failure cause to a new AsyncOutcome. You control the result.
+Maps failure cause to a new Outcome. You control whether the result is Success or Failure.
 
-> **Important:** On `AsyncOutcome`, `recoverWith` lambda must return `AsyncOutcome<T>`, NOT `Outcome<T>`.
+> **Important:** The `recoverWith` lambda returns `Outcome<T>`. When it returns `AsyncOutcome<T>`, use `recoverWithAsync`.
 
 **Success path:**
 ```java
 AsyncOutcome<String> ao = AsyncOutcome.failure(Cause.of("not found"));
-AsyncOutcome<String> recovered = ao.recoverWith(cause -> AsyncOutcome.success("fallback"));
-assert recovered.join().get().equals("fallback");
+AsyncOutcome<String> recovered = ao.recoverWith(cause -> Outcome.success("default"));
+assert recovered.join().get().equals("default");
 ```
 
 **Failure path — re-fail:**
 ```java
 AsyncOutcome<String> ao = AsyncOutcome.failure(Cause.of("not found"));
 AsyncOutcome<String> reFailed = ao.recoverWith(cause ->
-    AsyncOutcome.failure(Cause.of("still broken"))
+    Outcome.failure(Cause.of("wrapped: " + cause.message()))
 );
 assert reFailed.join().isFailure();
 ```
 
 > Executor overload: `ao.recoverWith(mapper, myExecutor)`
+
+---
+
+### `recoverWithAsync(CheckedFunction)`
+
+Maps failure cause to a new AsyncOutcome. You control the result.
+
+**Success path:**
+```java
+AsyncOutcome<String> ao = AsyncOutcome.failure(Cause.of("primary down"));
+AsyncOutcome<String> recovered = ao.recoverWithAsync(
+    cause -> AsyncOutcome.supply(() -> "from replica", pool)
+);
+assert recovered.join().get().equals("from replica");
+```
+
+**Failure path — re-fail:**
+```java
+AsyncOutcome<String> ao = AsyncOutcome.failure(Cause.of("not found"));
+AsyncOutcome<String> reFailed = ao.recoverWithAsync(cause ->
+    AsyncOutcome.failure(Cause.of("still broken"))
+);
+assert reFailed.join().isFailure();
+```
+
+> Executor overload: `ao.recoverWithAsync(mapper, myExecutor)`
 
 ---
 
@@ -1501,13 +1915,33 @@ assert stillOk.join().get().equals("hello");
 
 ---
 
+### `orElse(AsyncOutcome)`
+
+Uses the result of another AsyncOutcome on failure. The other one is already running; use the supplier form to start the fallback only when it is needed.
+
+**Success path:**
+```java
+AsyncOutcome<String> cached = AsyncOutcome.success("cached");
+AsyncOutcome<String> ao = AsyncOutcome.failure(Cause.of("not found"));
+assert ao.orElse(cached).join().get().equals("cached");
+```
+
+**Failure path — no-op on success:**
+```java
+AsyncOutcome<String> cached = AsyncOutcome.success("cached");
+AsyncOutcome<String> ao = AsyncOutcome.success("hello");
+assert ao.orElse(cached).join().get().equals("hello");
+```
+
+---
+
 ## AsyncOutcome -- Terminal
 
 ### `fold(CheckedFunction, CheckedFunction)`
 
 Catamorphism. Applies the appropriate mapper, returns AsyncOutcome\<R\>.
 
-> **Important:** `fold()` returns `AsyncOutcome<R>`, NOT `R`.
+> **Important:** `fold()` returns `AsyncOutcome<R>`, NOT `R`. Unlike `Outcome.fold`, it captures an exception thrown by a mapper as a Failure.
 
 **Success path:**
 ```java
@@ -1524,6 +1958,26 @@ assert folded.join().get() == -1;
 ```
 
 > Executor overload: `ao.fold(failureMapper, successMapper, myExecutor)`
+
+---
+
+### `isDone()`
+
+Tells whether the result is known, without blocking.
+
+**Success path:**
+```java
+AsyncOutcome.Promise<String> promise = AsyncOutcome.promise();
+assert !promise.outcome().isDone();
+promise.succeed("hello");
+assert promise.outcome().isDone(); // join() returns immediately now
+```
+
+**Failure path — a Failure is a result too:**
+```java
+AsyncOutcome<String> ao = AsyncOutcome.failure(Cause.of("error"));
+assert ao.isDone();
+```
 
 ---
 
@@ -1566,13 +2020,22 @@ Outcome<String> result = ao.join(Duration.ofMillis(100));
 assert result.isFailure(); // "Timeout after PT0.1S"
 ```
 
+**Edge case — a zero or negative duration does not wait:**
+```java
+AsyncOutcome<String> done = AsyncOutcome.success("hello");
+assert done.join(Duration.ZERO).get().equals("hello");
+
+AsyncOutcome<String> pending = AsyncOutcome.of(new CompletableFuture<>());
+assert pending.join(Duration.ZERO).isFailure();
+```
+
 ---
 
 ## AsyncOutcome -- Conversions
 
 ### `toCompletableFuture()`
 
-Returns the underlying `CompletableFuture<Outcome<T>>`. Lossless.
+Returns an independent copy of the underlying `CompletableFuture<Outcome<T>>`. Lossless.
 
 > **Important:** Returns `CompletableFuture<Outcome<T>>`, NOT `CompletableFuture<T>`.
 
@@ -1588,6 +2051,14 @@ assert raw.join().get().equals("hello");
 AsyncOutcome<String> ao = AsyncOutcome.failure(Cause.of("error"));
 CompletableFuture<Outcome<String>> raw = ao.toCompletableFuture();
 assert raw.join().isFailure();
+```
+
+**Edge case — cancelling the copy does not affect the AsyncOutcome:**
+```java
+AsyncOutcome.Promise<String> promise = AsyncOutcome.promise();
+promise.outcome().toCompletableFuture().cancel(true);
+promise.succeed("hello");
+assert promise.outcome().join().get().equals("hello");
 ```
 
 ---
@@ -1609,10 +2080,11 @@ assert stage.toCompletableFuture().join().equals("hello");
 ```java
 AsyncOutcome<String> ao = AsyncOutcome.failure(Cause.of("error"));
 CompletionStage<String> stage = ao.toCompletionStage();
-stage.toCompletableFuture().exceptionally(ex -> {
-    assert ex instanceof CauseException;
-    return "recovered";
-}).join();
+String recovered = stage.exceptionally(ex -> {
+    CauseException ce = (CauseException) ex.getCause(); // inside a CompletionException
+    return "recovered from " + ce.cause().message();
+}).toCompletableFuture().join();
+assert recovered.equals("recovered from error");
 ```
 
 **Edge case — from sync Outcome:**
@@ -1628,7 +2100,7 @@ CompletionStage<String> stage = syncResult.toAsync().toCompletionStage(); // lif
 
 ### `zip`
 
-Combines 2-8 AsyncOutcomes in parallel, fail-fast on the first Failure.
+Combines 2-8 AsyncOutcomes, fail-fast: a Failure of any input is the result at once, without waiting for the others. Among inputs that have already failed at the call, the leftmost wins. The other inputs keep running, nothing is cancelled.
 
 **Success path (2-arity):**
 ```java
@@ -1649,13 +2121,20 @@ AsyncOutcome<Tuple2<String, Integer>> fail = AsyncOutcome.zip(
 assert fail.join().isFailure();
 ```
 
+**Edge case — does not wait for the other inputs:**
+```java
+AsyncOutcome<String> pending = AsyncOutcome.of(new CompletableFuture<>()); // never completes
+AsyncOutcome<Integer> failed = AsyncOutcome.failure(Cause.of("bad"));
+assert AsyncOutcome.zip(pending, failed).join().isFailure(); // returns immediately
+```
+
 > `zip` also supports 3 through 8 parameters, returning `Tuple3` through `Tuple8`.
 
 ---
 
 ### `sequence`
 
-Sequences a collection of AsyncOutcomes in parallel, fail-fast.
+Sequences a collection of AsyncOutcomes, fail-fast in the same way as `zip`. An empty collection gives a Success of an empty `Seq`.
 
 **Success path:**
 ```java
@@ -1677,7 +2156,7 @@ assert fail.join().isFailure();
 
 ### `traverse`
 
-Applies a mapper to each element producing AsyncOutcomes, runs in parallel, sequences fail-fast.
+Applies a mapper to each element producing AsyncOutcomes, runs in parallel, sequences fail-fast in the same way as `zip`. If the mapper throws or returns null for an element, that is the failure and the later elements are not started.
 
 **Success path:**
 ```java
@@ -1702,7 +2181,7 @@ assert fail.join().isFailure();
 
 ### `zipAccumulating`
 
-Combines 2-8 AsyncOutcomes in parallel, accumulating ALL errors.
+Combines 2-8 AsyncOutcomes, accumulating ALL errors. Waits for all inputs; a cancelled input counts as a Failure.
 
 **Success path (2-arity):**
 ```java
@@ -1721,7 +2200,7 @@ AsyncOutcome<Tuple2<String, Integer>> fail = AsyncOutcome.zipAccumulating(
 );
 Outcome<Tuple2<String, Integer>> result = fail.join();
 assert result.isFailure();
-CompositeCause errors = (CompositeCause) ((Outcome.Failure<?>) result).cause();
+CompositeCause errors = (CompositeCause) result.causeOption().get();
 assert errors.causes().size() == 2;
 ```
 
@@ -1803,6 +2282,32 @@ AsyncOutcome<String> allFail = AsyncOutcome.firstSuccess(
 );
 assert allFail.join().isFailure();
 // CompositeCause with both errors
+```
+
+---
+
+### `firstSuccess(Iterable)`
+
+The same for inputs held in a collection.
+
+**Success path:**
+```java
+List<AsyncOutcome<String>> requests = List.of("mirror1", "mirror2")
+    .map(host -> AsyncOutcome.supply(() -> "page from " + host, pool));
+AsyncOutcome<String> page = AsyncOutcome.firstSuccess(requests);
+assert page.join().isSuccess();
+```
+
+**Failure path — all fail:**
+```java
+List<AsyncOutcome<String>> requests = List.of("mirror1", "mirror2")
+    .map(host -> AsyncOutcome.failure(Cause.of(host + " down")));
+assert AsyncOutcome.firstSuccess(requests).join().isFailure(); // CompositeCause with both errors
+```
+
+**Edge case — empty collection:**
+```java
+AsyncOutcome.firstSuccess(List.<AsyncOutcome<String>>empty()); // throws IllegalArgumentException
 ```
 
 ---

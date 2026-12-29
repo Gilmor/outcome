@@ -29,6 +29,7 @@ import io.vavr.control.Try;
 3. [Pattern 2 — Raw `CompletableFuture<T>` → `AsyncOutcome<T>`](#3-pattern-2--raw-completablefuturet--asyncoutcomet)
 4. [Pattern 3 — `CompletableFuture<Either<Cause,T>>` → `AsyncOutcome<T>`](#4-pattern-3--completablefutureeithercauset--asyncoutcomet)
 5. [Incremental Migration Strategy](#5-incremental-migration-strategy)
+6. [From CompletableFuture](#6-from-completablefuture)
 
 ---
 
@@ -42,13 +43,16 @@ All factory methods and bridge conversions at a glance:
 | `Either<Cause, T>` | `Outcome<T>` | `Outcome.fromEither(either)` |
 | `CompletableFuture<T>` | `AsyncOutcome<T>` | `AsyncOutcome.of(cf)` |
 | `CompletableFuture<T>` (typed errors) | `AsyncOutcome<T>` | `AsyncOutcome.of(cf, errorMapper)` |
-| `CompletableFuture<Either<Cause,T>>` | `AsyncOutcome<T>` | `AsyncOutcome.of(cf).flatMapAsync(e -> ...)` |
+| `CompletableFuture<Either<Cause,T>>` | `AsyncOutcome<T>` | `AsyncOutcome.of(cf).flatMap(e -> Outcome.fromEither(e))` |
+| `CompletableFuture<Outcome<T>>` | `AsyncOutcome<T>` | `AsyncOutcome.fromCompletableFuture(cf)` |
+| a callback API | `AsyncOutcome<T>` | `AsyncOutcome.promise()` |
 | `CheckedSupplier<T>` (new code) | `Outcome<T>` | `Outcome.of(supplier)` |
 | `Outcome<T>` → async | `AsyncOutcome<T>` | `outcome.toAsync()` or `outcome.toAsync(executor)` |
 | `Outcome<T>` (run async) | `AsyncOutcome<T>` | `AsyncOutcome.supplyOutcome(supplier, executor)` |
 | **Backward compat** | | |
 | `Outcome<T>` | `Either<Cause,T>` | `outcome.toEither()` |
 | `Outcome<T>` | `Try<T>` | `outcome.toTry()` |
+| `Outcome<T>` | `Validation<Cause,T>` | `outcome.toValidation()` |
 | `AsyncOutcome<T>` | `CompletionStage<T>` | `ao.toCompletionStage()` (failure → `CauseException`) |
 | `AsyncOutcome<T>` | `CompletableFuture<Outcome<T>>` | `ao.toCompletableFuture()` (lossless) |
 | `AsyncOutcome<T>` | `Outcome<T>` | `ao.join()` or `ao.join(Duration)` (blocking) |
@@ -118,7 +122,7 @@ Try<User> tryForLegacyCaller = outcome.toTry();
 ```
 
 `toTry()` is lossless: `CauseException` wraps the `Cause` so the caller can inspect the original
-error through the exception if needed.
+error through the exception if needed. `Outcome.fromTry` gives the original `Cause` back.
 
 ### 2.4 Incremental approach
 
@@ -143,13 +147,14 @@ public CompletableFuture<User> loadUserAsync(String id) {
         if (id == null) throw new IllegalArgumentException("id required");
         return database.load(id);
     });
-    // On error: future completes exceptionally — exception is lost in the stack
+    // On error: future completes exceptionally — join() throws it wrapped in a CompletionException
 }
 ```
 
 ### 3.2 After option A: `AsyncOutcome.of(CompletableFuture<T>)` — default error mapping
 
-Exceptions become `ExceptionalCause` automatically:
+Exceptions become `ExceptionalCause` automatically. The `CompletionException` that `supplyAsync` puts
+around them is removed first:
 
 ```java
 import cz.gil.outcome.*;
@@ -167,7 +172,8 @@ public AsyncOutcome<User> loadUserAsync(String id) {
 
 ### 3.3 After option B: `AsyncOutcome.of(cf, errorMapper)` — custom typed errors
 
-Use a `Function<Throwable, Cause>` to produce domain-specific `Cause` values:
+Use a `Function<Throwable, Cause>` to produce domain-specific `Cause` values. It receives the original
+exception, without the `CompletionException` around it:
 
 ```java
 import cz.gil.outcome.*;
@@ -211,7 +217,7 @@ AsyncOutcome<User> ao = loadUserAsync("u-1");
 
 // For callers that expect CompletionStage<User>:
 CompletionStage<User> stage = ao.toCompletionStage();
-// Failure is re-thrown as CauseException — callers handle it as a normal exceptional completion
+// Failure is an exceptional completion with a CauseException, which carries the Cause
 
 // For callers that want the full lossless result:
 java.util.concurrent.CompletableFuture<Outcome<User>> raw = ao.toCompletableFuture();
@@ -273,10 +279,8 @@ public AsyncOutcome<User> findUserAsync(String id) {
     });
 
     // Wrap the CF, then flatten the Either inside
-    return AsyncOutcome.<Either<Cause, User>>of(cf)
-        .flatMapAsync(either -> either.isRight()
-            ? AsyncOutcome.success(either.get())
-            : AsyncOutcome.failure(either.getLeft()));
+    return AsyncOutcome.of(cf)
+        .flatMap(either -> Outcome.fromEither(either));
 }
 ```
 
@@ -493,6 +497,148 @@ public class UserService {
 - [ ] Decide: expose `Outcome`/`AsyncOutcome` in the public API, or keep legacy types at the boundary
 - [ ] Migrate internal implementation first; keep public API stable during migration
 - [ ] Remove legacy boundary converters only after all consuming modules are migrated
+
+---
+
+## 6. From CompletableFuture
+
+This section maps the methods of `CompletableFuture` to `AsyncOutcome`. The main difference: a failure is
+a value. It carries a `Cause` instead of an exception, and `join()` returns it instead of throwing.
+
+### 6.1 Method by method
+
+| `CompletableFuture` | `AsyncOutcome` | What changes |
+|---------------------|----------------|--------------|
+| `completedFuture(v)` | `AsyncOutcome.success(v)` | |
+| `failedFuture(ex)` | `AsyncOutcome.failure(Cause.of(ex))` | the failure is a `Cause`; `Cause.of("text")` needs no exception |
+| `new CompletableFuture<>()`, then `complete(v)` / `completeExceptionally(ex)` | `AsyncOutcome.promise()`, then `succeed(v)` / `fail(cause)` | the consumer gets `promise.outcome()` and cannot complete it |
+| `supplyAsync(supplier, executor)` | `AsyncOutcome.supply(supplier, executor)` | the executor is always explicit; a rejected task is a `Failure`, not an exception |
+| `thenApply(fn)` | `map(fn)` | `fn` may throw a checked exception |
+| `thenCompose(fn)` | `flatMapAsync(fn)` | `fn` returns an `AsyncOutcome`; use `mapAsync(fn)` while it still returns a `CompletableFuture` |
+| `exceptionally(fn)` | `recover(fn)` | `fn` receives a `Cause`, not a `CompletionException` |
+| `handle(fn)` | `fold(onFailure, onSuccess)` | two functions instead of a null check |
+| `whenComplete(action)` | `tap(onSuccess, onFailure)` | if the action throws on a failure, both causes are kept, the original one first |
+| `thenAccept(action)` | `peek(action)` | the value stays available for the next step |
+| `allOf(a, b)` | `zip(a, b)`, `sequence(list)` | typed values; completes at the first failure. To wait for all, use `zipAccumulating` or `sequenceAccumulating` |
+| `anyOf(a, b)` | `any(a, b)` | typed value; `firstSuccess(a, b)` ignores failures while another input can succeed |
+| `applyToEither(timeoutFuture, fn)`, `orTimeout(…)` | `timeout(duration, cause)` | you choose the `Cause` of the timeout |
+| `join()` | `join()`, `join(duration)` | returns an `Outcome`, never throws |
+| `cancel(true)` | none | cancellation is not propagated, see [6.4](#64-cancellation) |
+
+Every operation that takes a function has a second form with a trailing `Executor`, the counterpart of the
+`…Async(fn, executor)` methods.
+
+### 6.2 A pipeline before and after
+
+Before:
+
+```java
+import java.util.concurrent.*;
+
+CompletableFuture<String> greeting = CompletableFuture
+    .supplyAsync(() -> database.load("u-1"), executor)
+    .thenApply(user -> "Hello, " + user.name())
+    .orTimeout(2, TimeUnit.SECONDS)
+    .exceptionally(ex -> {
+        Throwable actual = ex instanceof CompletionException ? ex.getCause() : ex;
+        return "Error: " + actual.getMessage();
+    });
+```
+
+After:
+
+```java
+import cz.gil.outcome.*;
+import java.time.Duration;
+
+AsyncOutcome<String> greeting = AsyncOutcome
+    .supply(() -> database.load("u-1"), executor)
+    .map(user -> "Hello, " + user.name())
+    .timeout(Duration.ofSeconds(2), Cause.of("database too slow"))
+    .recover(cause -> "Error: " + cause.message());
+```
+
+> **Threads after a timeout:** When the timeout fires, it completes the result on the JDK's delay-scheduler
+> thread. Later steps without an executor, `recover` in this example, may run on that thread. Give them an
+> executor if they take long or block.
+
+A hand-written timeout with a race goes away:
+
+```java
+import java.util.concurrent.*;
+
+CompletableFuture<User> loaded = CompletableFuture.supplyAsync(() -> database.load("u-1"), executor);
+
+// Before: a second future that fails later, and a race of the two
+CompletableFuture<User> timeoutFuture = new CompletableFuture<>();
+scheduler.schedule(
+    () -> timeoutFuture.completeExceptionally(new TimeoutException("too slow")), 2, TimeUnit.SECONDS);
+CompletableFuture<User> before = loaded.applyToEither(timeoutFuture, user -> user);
+```
+
+```java
+import cz.gil.outcome.*;
+import java.time.Duration;
+import java.util.concurrent.*;
+
+CompletableFuture<User> loaded = CompletableFuture.supplyAsync(() -> database.load("u-1"), executor);
+
+// After
+AsyncOutcome<User> after = AsyncOutcome.of(loaded)
+    .timeout(Duration.ofSeconds(2), Cause.of("too slow"));
+```
+
+### 6.3 A future completed by hand
+
+Before:
+
+```java
+import java.util.concurrent.CompletableFuture;
+
+CompletableFuture<String> send(String request) {
+    CompletableFuture<String> future = new CompletableFuture<>();
+    client.send(request, future::complete, future::completeExceptionally);
+    return future;
+}
+```
+
+After:
+
+```java
+import cz.gil.outcome.*;
+
+AsyncOutcome<String> send(String request) {
+    AsyncOutcome.Promise<String> promise = AsyncOutcome.promise();
+    client.send(request, promise::succeed, error -> promise.fail(Cause.of(error)));
+    return promise.outcome();
+}
+```
+
+`succeed` and `fail` return `true` for the first completion. Later calls return `false` and change nothing.
+
+### 6.4 Cancellation
+
+`AsyncOutcome` has no `cancel` and does not propagate a cancellation to its source. After a `timeout`, or
+when a fail-fast `zip` already has its result, the source keeps running. Keep a reference to the source and
+cancel it yourself:
+
+```java
+import cz.gil.outcome.*;
+import java.time.Duration;
+import java.util.concurrent.*;
+
+CompletableFuture<User> source = CompletableFuture.supplyAsync(() -> database.load("u-1"), executor);
+
+AsyncOutcome<User> user = AsyncOutcome.of(source)
+    .timeout(Duration.ofSeconds(2), Cause.of("too slow"))
+    .peekCause(cause -> source.cancel(true)); // no effect if the source has already completed
+```
+
+A `CompletableFuture` never interrupts the task that computes it: `cancel` only completes the future. To
+stop the work itself, use what the API behind it offers, for example `Future.cancel(true)` of a task
+submitted to an `ExecutorService`.
+
+A source that somebody else cancels is a `Failure` whose `exception()` is the `CancellationException`.
 
 ---
 

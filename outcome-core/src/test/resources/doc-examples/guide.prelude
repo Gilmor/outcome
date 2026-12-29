@@ -1,0 +1,9 @@
+interface Metrics {
+    void increment(String counter);
+}
+
+Metrics metrics;
+
+void log(String message) {}
+String fetchFromDatabase() { return "hello"; }
+String callExternalApi() { return "hello"; }

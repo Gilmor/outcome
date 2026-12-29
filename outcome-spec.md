@@ -70,7 +70,7 @@ The system runs hundreds of threads concurrently. `Outcome` / `AsyncOutcome` mus
 | `Outcome` (sync path) | **Zero allocation overhead** beyond the `Success`/`Failure` record itself. No wrapping, no defensive copies. `map`/`flatMap` on `Failure` must short-circuit without invoking the function. |
 | `AsyncOutcome` vs raw `CompletableFuture` | **≤ 1 additional object allocation** per operation (the `Outcome` wrapper inside the CF). No thread hops beyond what `CompletableFuture` itself does. |
 | `CompositeCause` | Lazy `message()` construction — don't concatenate cause messages until `message()` is actually called. |
-| Combinators (`zip`, `sequence`) | Backed by `CompletableFuture.allOf` — no polling, no busy-wait. |
+| Combinators (`zip`, `sequence`) | Driven by the completion of the inputs — no polling, no busy-wait. The fail-fast async variants complete with the first failure, the accumulating ones wait for all inputs. |
 | GC pressure | Records are short-lived value objects — friendly to generational GC. No finalization, no `Cleaner`. |
 
 **Benchmark requirement:** Before 1.0.0 release, run JMH benchmarks comparing:
@@ -124,25 +124,25 @@ An interface (not sealed at library level) that all error types implement. The l
 
 **Requirements:**
 
-- `Cause` is an interface extending `Serializable`, with at minimum: `String message()` and `Optional<Throwable> exception()`.
+- `Cause` is an interface extending `Serializable`, with `String message()` as the only abstract method. The default method `Optional<Throwable> exception()` returns empty; `ExceptionalCause` returns its throwable.
 
-- **Identity contract:** `Cause` implementations MUST provide meaningful `equals()` and `hashCode()`. All built-in implementations are records (automatic). User-defined implementations SHOULD use records within sealed hierarchies — document this as a strong recommendation.
+- **Identity contract:** `Cause` implementations MUST provide meaningful `equals()` and `hashCode()`. `SimpleCause` and `ExceptionalCause` are records (automatic), `CompositeCause` is a final class that compares its causes. User-defined implementations SHOULD use records within sealed hierarchies — document this as a strong recommendation.
 
-- **`toString()` convention:** All built-in causes follow the pattern `TypeName(message[, exceptionClass])`. E.g. `SimpleCause(Payment failed)`, `ExceptionalCause(Connection reset, java.net.SocketException)`. User-defined record causes get this for free from records.
+- **`toString()` convention:** `SimpleCause` and `ExceptionalCause` use the format of records, e.g. `SimpleCause[message=Payment failed]`. `CompositeCause` lists its causes: `CompositeCause(<cause>, <cause>)`. User-defined record causes get the record format for free.
 
 - **Built-in implementations:**
   - `Cause.of(String message)` — simple text cause
-  - `Cause.of(Throwable t)` — wraps an exception
+  - `Cause.of(Throwable t)` — wraps an exception; a `CauseException` returns the `Cause` it carries
   - `Cause.of(String message, Throwable t)` — both
   - `Cause.all(Iterable<? extends Cause> causes)` — creates a `CompositeCause` (see below)
   - `Cause.all(Cause first, Cause... rest)` — varargs convenience
 
 - **`CompositeCause`** — a built-in `Cause` implementation that holds multiple causes:
   ```java
-  record CompositeCause(Seq<Cause> causes) implements Cause {
+  final class CompositeCause implements Cause {
       // message() returns all cause messages joined by "; "
       // exception() returns Optional.empty() (individual causes carry their own exceptions)
-      // Provides: int size(), Stream<Cause> stream(), <C extends Cause> Seq<C> filter(Class<C> type)
+      // Provides: Seq<Cause> causes(), <C extends Cause> Seq<C> filter(Class<C> type)
   }
   ```
   `CompositeCause` is used by accumulating combinators (see Error Accumulation section). It flattens nested `CompositeCause` — `Cause.all(composite1, composite2)` produces a single flat list. An empty list of causes is not allowed (throws `IllegalArgumentException`). A single-element list unwraps to the sole cause (no wrapping in `CompositeCause`).
@@ -183,21 +183,24 @@ public sealed interface Outcome<A> extends io.vavr.Value<A>, Serializable
 2. **Factory methods:**
    - `Outcome.success(A value)` — creates a Success
    - `Outcome.failure(Cause cause)` — creates a Failure
-   - `Outcome.of(Supplier<A> supplier)` — executes supplier, catches exceptions and wraps them as `Cause`
+   - `Outcome.of(CheckedSupplier<A> supplier)` — executes supplier, catches exceptions and wraps them as `Cause`
    - `Outcome.fromEither(Either<? extends Cause, A> either)` — converts from Vavr Either
    - `Outcome.fromTry(Try<A> tryValue)` — converts from Vavr Try (Throwable → Cause)
    - `Outcome.fromOption(Option<A> option, Supplier<Cause> ifEmpty)` — converts from Vavr Option
    - `Outcome.narrow(Outcome<? extends A> outcome)` — covariant narrowing helper
 
 3. **Core operations (beyond Value contract):**
+
+   User functions are taken as `CheckedFunction`, `CheckedConsumer`, `CheckedSupplier` and `CheckedPredicate`, nested in `Outcome`. They extend the `java.util.function` interfaces of the same kind and allow checked exceptions; the abstract methods are `applyChecked`, `acceptChecked`, `getChecked` and `testChecked`. The list below writes the plain names for brevity. Exceptions are `fold` and the cause suppliers, which take plain JDK interfaces.
+
    - `<B> Outcome<B> map(Function<A, B> f)` — map over success value
    - `<B> Outcome<B> flatMap(Function<A, Outcome<B>> f)` — monadic bind
    - `Outcome<A> mapCause(Function<Cause, Cause> f)` — transform the error
-   - `<B> Outcome<B> flatMapCause(Function<Cause, Outcome<B>> f)` — monadic bind on the failure side; on Success returns the success unchanged (widened to `B`)
+   - `Outcome<A> flatMapCause(Function<Cause, Outcome<A>> f)` — monadic bind on the failure side; on Success returns the success unchanged
    - `Outcome<A> peek(Consumer<A> action)` — side effect on success
-   - `Outcome<A> peekCause(Consumer<Cause> action)` — side effect on failure
-   - `Outcome<A> tap(Consumer<Outcome<A>> action)` — side effect on the whole Outcome regardless of success/failure (useful for logging/tracing)
-   - `<B> B fold(Function<Cause, B> onFailure, Function<A, B> onSuccess)` — catamorphism
+   - `Outcome<A> peekCause(Consumer<Cause> action)` — side effect on failure; if the action throws, the result holds both causes, `Cause.all(original, thrown)`
+   - `Outcome<A> tap(Consumer<A> onSuccess, Consumer<Cause> onFailure)` — side effect on either side (useful for logging/tracing); a throwing action behaves as in `peek` and `peekCause`
+   - `<B> B fold(Function<Cause, B> onFailure, Function<A, B> onSuccess)` — catamorphism; returns the value itself, and an exception from either function propagates to the caller
    - `Outcome<A> recover(Function<Cause, A> f)` — recover from failure to success
    - `Outcome<A> recoverWith(Function<Cause, Outcome<A>> f)` — recover with another Outcome
    - `Outcome<A> filter(Predicate<A> p, Supplier<Cause> causeIfFalse)` — filter with cause on mismatch
@@ -205,11 +208,15 @@ public sealed interface Outcome<A> extends io.vavr.Value<A>, Serializable
    - `Outcome<A> orElse(Supplier<Outcome<A>> other)` — lazy fallback
    - `boolean isSuccess()`
    - `boolean isFailure()`
+   - `Option<Cause> causeOption()` — Failure → Some, Success → None
    - `Option<A> toOption()` — Success → Some, Failure → None
    - `Either<Cause, A> toEither()` — direct conversion
    - `Try<A> toTry()` — Cause → Throwable via `Cause.toException()`
+   - `Validation<Cause, A> toValidation()` — Success → Valid, Failure → Invalid
    - `AsyncOutcome<A> toAsync()` — lift to async (already completed)
    - `AsyncOutcome<A> toAsync(Executor executor)` — lift with explicit executor
+
+   Fatal errors (`OutOfMemoryError` and the like) are not captured; the synchronous API rethrows them.
 
 4. **Static combinators:**
    - `Outcome<Tuple2<A, B>> zip(Outcome<A> a, Outcome<B> b)` — combine two outcomes (fail-fast: returns first failure)
@@ -230,7 +237,7 @@ An asynchronous container wrapping `CompletableFuture<Outcome<A>>`. Provides the
 
 1. **Does NOT implement `CompletionStage<A>` directly.** Instead, provides a `CompletionStage<A>` view via `toCompletionStage()` (see CompletionStage Interop section below). This avoids the semantic conflict between Outcome's "failure is a value" and CompletionStage's "failure is an exception".
 
-2. **Exception capture policy:** Any user-supplied function (`map`, `flatMap`, `recover`, etc.) that throws an exception during async execution is automatically caught and converted to `Cause.of(throwable)`, resulting in a `Failure`. This matches the principle that domain code should never cause the underlying `CompletableFuture` to complete exceptionally — exceptions are captured into `Outcome.Failure`.
+2. **Exception capture policy:** Any user-supplied function (`map`, `flatMap`, `recover`, etc.) that throws an exception during async execution is automatically caught and converted to `Cause.of(throwable)`, resulting in a `Failure`. This matches the principle that domain code should never cause the underlying `CompletableFuture` to complete exceptionally — exceptions are captured into `Outcome.Failure`. The same holds for a failed or cancelled source future, a task rejected by an executor and a null where an outcome or a future was expected. Fatal errors are captured too, because there is no caller to rethrow them to.
 
 3. **Executor model — mirrors `CompletableFuture`:** Every async operation that accepts a user function comes in two variants:
    - **Without executor:** Runs on the completing thread (same as `CF.thenApply`)
@@ -241,28 +248,29 @@ An asynchronous container wrapping `CompletableFuture<Outcome<A>>`. Provides the
 4. **Factory methods:**
    - `AsyncOutcome.success(A value)` — already resolved success
    - `AsyncOutcome.failure(Cause cause)` — already resolved failure
-   - `AsyncOutcome.of(CompletableFuture<A> future)` — wraps a CF; if the CF completes exceptionally, captures as Cause
+   - `AsyncOutcome.of(CompletableFuture<A> future)` — wraps a CF; if the CF completes exceptionally, captures as Cause, unwrapped from `CompletionException` and `ExecutionException`
    - `AsyncOutcome.of(CompletableFuture<A> future, Function<Throwable, Cause> errorMapper)` — wraps with explicit error mapping
    - `AsyncOutcome.fromOutcome(Outcome<A> outcome)` — lift sync to async
    - `AsyncOutcome.fromCompletableFuture(CompletableFuture<Outcome<A>> future)` — wraps directly
    - `AsyncOutcome.supply(Supplier<A> supplier, Executor executor)` — runs supplier on given executor, catches exceptions as Cause
    - `AsyncOutcome.supplyOutcome(Supplier<Outcome<A>> supplier, Executor executor)` — runs supplier that returns Outcome on given executor
    - `AsyncOutcome.narrow(AsyncOutcome<? extends A> outcome)` — covariant narrowing helper
+   - `AsyncOutcome.promise()` — returns a `Promise<A>` completed by hand: `succeed(value)`, `fail(cause)`, `outcome()`; the first completion wins
 
 5. **Core operations (mirroring Outcome but async):**
 
-   Each operation listed below has an overload with trailing `Executor executor` parameter (not listed for brevity). E.g. `map(Function<A, B> f)` + `map(Function<A, B> f, Executor executor)`.
+   Each operation listed below that takes a user function has an overload with trailing `Executor executor` parameter (not listed for brevity). E.g. `map(Function<A, B> f)` + `map(Function<A, B> f, Executor executor)`.
 
    - `<B> AsyncOutcome<B> map(Function<A, B> f)` — map over success, function is sync
    - `<B> AsyncOutcome<B> mapAsync(Function<A, CompletableFuture<B>> f)` — map with async function; if returned CF completes exceptionally, captured as Cause
    - `<B> AsyncOutcome<B> flatMap(Function<A, Outcome<B>> f)` — bind with sync Outcome-returning function
    - `<B> AsyncOutcome<B> flatMapAsync(Function<A, AsyncOutcome<B>> f)` — bind with async function
    - `AsyncOutcome<A> mapCause(Function<Cause, Cause> f)` — transform the error
-   - `<B> AsyncOutcome<B> flatMapCause(Function<Cause, Outcome<B>> f)` — monadic bind on failure side
+   - `AsyncOutcome<A> flatMapCause(Function<Cause, Outcome<A>> f)` — monadic bind on failure side
    - `AsyncOutcome<A> peek(Consumer<A> action)` — side effect on success
-   - `AsyncOutcome<A> peekCause(Consumer<Cause> action)` — side effect on failure
-   - `AsyncOutcome<A> tap(Consumer<Outcome<A>> action)` — side effect on the whole Outcome
-   - `<B> CompletableFuture<B> fold(Function<Cause, B> onFailure, Function<A, B> onSuccess)` — fold returns a CF because the inner Outcome hasn't resolved yet
+   - `AsyncOutcome<A> peekCause(Consumer<Cause> action)` — side effect on failure; a throwing action keeps both causes as in `Outcome`
+   - `AsyncOutcome<A> tap(Consumer<A> onSuccess, Consumer<Cause> onFailure)` — side effect on either side
+   - `<B> AsyncOutcome<B> fold(Function<Cause, B> onFailure, Function<A, B> onSuccess)` — fold returns an `AsyncOutcome` because the inner Outcome hasn't resolved yet; exceptions are captured
    - `AsyncOutcome<A> recover(Function<Cause, A> f)` — sync recovery
    - `AsyncOutcome<A> recoverAsync(Function<Cause, CompletableFuture<A>> f)` — async recovery
    - `AsyncOutcome<A> recoverWith(Function<Cause, Outcome<A>> f)` — recover with Outcome
@@ -270,19 +278,22 @@ An asynchronous container wrapping `CompletableFuture<Outcome<A>>`. Provides the
    - `AsyncOutcome<A> filter(Predicate<A> p, Supplier<Cause> causeIfFalse)` — filter
    - `AsyncOutcome<A> orElse(AsyncOutcome<A> other)` — fallback
    - `AsyncOutcome<A> orElse(Supplier<AsyncOutcome<A>> other)` — lazy fallback
-   - `AsyncOutcome<A> timeout(Duration duration, Cause timeoutCause)` — fail with given cause if not completed within duration. Does NOT cancel the underlying computation — only completes the AsyncOutcome with the timeout Cause.
+   - `AsyncOutcome<A> timeout(Duration duration, Cause timeoutCause)` — fail with given cause if not completed within duration. Does NOT cancel the underlying computation — only completes the AsyncOutcome with the timeout Cause, on the delay-scheduler thread of the JDK.
+   - `boolean isDone()` — whether the result is available
    - `Outcome<A> join()` — blocking unwrap (like `CompletableFuture.join()` but returns `Outcome`, never throws)
-   - `Outcome<A> join(Duration timeout)` — blocking unwrap with timeout; returns `Failure(timeoutCause)` on timeout
-   - `CompletableFuture<Outcome<A>> toCompletableFuture()` — exposes the underlying CF<Outcome>
+   - `Outcome<A> join(Duration timeout)` — blocking unwrap with timeout; returns a `Failure` with the message `Timeout after <timeout>` on timeout; a zero or negative timeout does not wait
+   - `CompletableFuture<Outcome<A>> toCompletableFuture()` — returns an independent copy of the underlying CF<Outcome>; completing or cancelling it does not affect the AsyncOutcome
    - `CompletionStage<A> toCompletionStage()` — returns a `CompletionStage<A>` view where `Success(a)` completes normally with `a` and `Failure(cause)` completes exceptionally with `CauseException` (see CompletionStage Interop section)
 
 6. **Static combinators:**
-   - `AsyncOutcome<Tuple2<A, B>> zip(AsyncOutcome<A> a, AsyncOutcome<B> b)` — parallel combination (fail-fast)
+   - `AsyncOutcome<Tuple2<A, B>> zip(AsyncOutcome<A> a, AsyncOutcome<B> b)` — parallel combination (fail-fast: completes with the first failure without waiting for the rest; the other inputs keep running)
    - ... up to `zip` with 8 parameters returning `Tuple8` (mirrors Vavr Tuple arity)
-   - `AsyncOutcome<Seq<A>> sequence(Iterable<AsyncOutcome<A>> outcomes)` — all-or-first-failure
+   - `AsyncOutcome<Seq<A>> sequence(Iterable<AsyncOutcome<A>> outcomes)` — all-or-first-failure, fail-fast like `zip`
    - `AsyncOutcome<Seq<A>> traverse(Iterable<B> items, Function<B, AsyncOutcome<A>> f)` — map + sequence
-   - `AsyncOutcome<A> firstSuccess(Iterable<AsyncOutcome<A>> outcomes)` — first to succeed wins
+   - `AsyncOutcome<A> firstSuccess(Iterable<AsyncOutcome<A>> outcomes)` and `firstSuccess(AsyncOutcome<A>... outcomes)` — first to succeed wins
    - `AsyncOutcome<A> any(AsyncOutcome<A>... outcomes)` — first to complete (success or failure)
+
+7. **Cancellation is not propagated** to a source future — not by a timeout, a fail-fast combinator or a cancelled copy from `toCompletableFuture()`.
 
 ---
 
@@ -318,12 +329,14 @@ Seamless, zero-friction conversion between Outcome and Vavr types:
 | `Outcome<A>` | `Either<Cause, A>` | `outcome.toEither()` |
 | `Outcome<A>` | `Try<A>` | `outcome.toTry()` |
 | `Outcome<A>` | `Option<A>` | `outcome.toOption()` |
+| `Outcome<A>` | `Validation<Cause, A>` | `outcome.toValidation()` |
 | `Either<? extends Cause, A>` | `Outcome<A>` | `Outcome.fromEither(either)` |
 | `Try<A>` | `Outcome<A>` | `Outcome.fromTry(tryVal)` |
 | `Option<A>` | `Outcome<A>` | `Outcome.fromOption(opt, causeSupplier)` |
 | `AsyncOutcome<A>` | `CompletableFuture<Outcome<A>>` | `asyncOutcome.toCompletableFuture()` |
 | `AsyncOutcome<A>` | `CompletionStage<A>` | `asyncOutcome.toCompletionStage()` |
 | `CompletableFuture<A>` | `AsyncOutcome<A>` | `AsyncOutcome.of(cf)` |
+| `CompletableFuture<Outcome<A>>` | `AsyncOutcome<A>` | `AsyncOutcome.fromCompletableFuture(cf)` |
 | `Outcome<A>` | `AsyncOutcome<A>` | `outcome.toAsync()` |
 | `AsyncOutcome<A>` | `Outcome<A>` | `asyncOutcome.join()` (blocking) |
 
@@ -349,7 +362,7 @@ CompletionStage<A> stage = asyncOutcome.toCompletionStage();
 ```java
 AsyncOutcome<A> outcome = AsyncOutcome.of(completableFuture);
 // CF completes normally with a  → Success(a)
-// CF completes exceptionally    → Failure(Cause.of(throwable))
+// CF completes exceptionally    → Failure(Cause.of(throwable)), a carried Cause is restored
 ```
 
 This design means:
@@ -362,7 +375,7 @@ This design means:
 ```java
 stage.exceptionally(ex -> {
     if (ex.getCause() instanceof CauseException ce) {
-        Cause original = ce.getCause();  // recover the typed Cause
+        Cause original = ce.cause();  // recover the typed Cause
     }
     return fallback;
 });
@@ -388,7 +401,7 @@ Outcome<Seq<B>> traverseAccumulating(Iterable<A> items, Function<A, Outcome<B>> 
 
 **Semantics:**
 - If all outcomes are `Success`, returns `Success` with combined values.
-- If one or more are `Failure`, returns `Failure` with `CompositeCause` containing all failure causes (flattened).
+- If several are `Failure`, returns `Failure` with `CompositeCause` containing all failure causes (flattened). A single failure keeps its cause as it is.
 - Unlike fail-fast `zip`/`sequence`, all outcomes are always evaluated.
 
 ### Example: Form validation
@@ -422,27 +435,27 @@ AsyncOutcome<Seq<A>> sequenceAccumulating(Iterable<AsyncOutcome<A>> outcomes)
 AsyncOutcome<Seq<B>> traverseAccumulating(Iterable<A> items, Function<A, AsyncOutcome<B>> f)
 ```
 
-All async outcomes are started immediately (parallel). Results are collected once all complete. All failures are accumulated into `CompositeCause`.
+All async outcomes are started immediately (parallel). Results are collected once all complete. Several failures are accumulated into `CompositeCause`.
 
 ---
 
 ## Pattern Matching
 
-`Outcome` is a sealed interface with record implementations, making it a natural fit for Java pattern matching (enhanced `instanceof` in Java 17, switch expressions in Java 21+).
+`Outcome` is a sealed interface with record implementations, making it a natural fit for Java pattern matching (enhanced `instanceof` in Java 17, record patterns and pattern matching in `switch` in Java 21+).
 
 ### Basic pattern matching (Java 17)
 
 ```java
 Outcome<User> result = findUser(id);
 
-if (result instanceof Outcome.Success<User>(var user)) {
-    System.out.println("Found: " + user.name());
-} else if (result instanceof Outcome.Failure<User>(var cause)) {
-    System.out.println("Error: " + cause.message());
+if (result instanceof Outcome.Success<User> success) {
+    System.out.println("Found: " + success.value().name());
+} else if (result instanceof Outcome.Failure<User> failure) {
+    System.out.println("Error: " + failure.cause().message());
 }
 ```
 
-### Matching on domain Cause hierarchies
+### Matching on domain Cause hierarchies (Java 21+)
 
 ```java
 Outcome<Payment> result = processPayment(order);
@@ -451,7 +464,7 @@ if (result instanceof Outcome.Failure<Payment>(var cause)) {
     switch (cause) {
         case PaymentError.Declined d -> log.warn("Declined: {}", d.reason());
         case PaymentError.Timeout t  -> retry(order);
-        case CompositeCause cc       -> cc.stream().forEach(c -> log.error("{}", c));
+        case CompositeCause cc       -> cc.causes().forEach(c -> log.error("{}", c));
         default                      -> log.error("Unexpected: {}", cause);
     }
 }
@@ -472,26 +485,41 @@ String message = result.fold(
 
 ```
 outcome/
-├── pom.xml
-├── src/
-│   ├── main/java/cz/gil/outcome/
-│   │   ├── Cause.java              # Error base interface + built-in implementations
-│   │   ├── CauseException.java     # RuntimeException wrapper for Cause
-│   │   ├── Outcome.java            # Sealed interface + Success/Failure records
-│   │   ├── AsyncOutcome.java       # Async wrapper with CompletionStage view
-│   │   └── CompositeCause.java     # Built-in Cause for accumulated errors
-│   └── test/java/cz/gil/outcome/
-│       ├── CauseTest.java
-│       ├── OutcomeTest.java
-│       ├── AsyncOutcomeTest.java
-│       ├── OutcomeVavrInteropTest.java
-│       ├── AsyncOutcomeCompletionStageTest.java
-│       ├── AsyncOutcomeCompletionStageTckTest.java
-│       ├── CrossTypeCompositionTest.java
-│       ├── CombinatorTest.java
-│       ├── AccumulatingCombinatorTest.java
-│       ├── CompositeCauseTest.java
-│       └── OutcomeSerializationTest.java
+├── pom.xml                             # Parent POM
+├── docs/                               # Guide, tutorial, cookbook, examples, migration
+├── outcome-core/                       # The library
+│   ├── pom.xml
+│   └── src/
+│       ├── main/java/
+│       │   ├── module-info.java
+│       │   └── cz/gil/outcome/
+│       │       ├── Cause.java              # Error base interface + SimpleCause, ExceptionalCause
+│       │       ├── CauseException.java     # RuntimeException wrapper for Cause
+│       │       ├── Outcome.java            # Sealed interface, Success/Failure records, Checked* interfaces
+│       │       ├── AsyncOutcome.java       # Async wrapper with CompletionStage view, Promise
+│       │       └── CompositeCause.java     # Built-in Cause for accumulated errors
+│       └── test/
+│           ├── java/cz/gil/outcome/
+│           │   ├── CauseTest.java
+│           │   ├── CauseExceptionTest.java
+│           │   ├── CompositeCauseTest.java
+│           │   ├── OutcomeTest.java
+│           │   ├── OutcomeCauseAndConversionTest.java
+│           │   ├── OutcomeVavrInteropTest.java
+│           │   ├── OutcomeSerializationTest.java
+│           │   ├── OverloadResolutionTest.java
+│           │   ├── AsyncOutcomeTest.java
+│           │   ├── AsyncOutcomeOperationsTest.java
+│           │   ├── AsyncOutcomeNormalisationTest.java
+│           │   ├── AsyncOutcomeFailFastTest.java
+│           │   ├── AsyncOutcomeCompletionStageTest.java
+│           │   ├── AsyncOutcomeCompletionStageTckTest.java
+│           │   ├── CrossTypeCompositionTest.java
+│           │   ├── CombinatorTest.java
+│           │   ├── AccumulatingCombinatorTest.java
+│           │   └── DocExamplesTest.java    # Compiles the Java examples of README.md and docs/
+│           └── resources/doc-examples/     # Declarations shared by the examples of each document
+└── outcome-benchmarks/                 # JMH benchmarks
 ```
 
 ---
@@ -500,7 +528,7 @@ outcome/
 
 ### Null handling
 
-Follow Vavr convention: **nulls are permitted as success values.** `Outcome.success(null)` is a valid `Success(null)`, just as Vavr's `Option.some(null)` is a valid `Some(null)`. Factory methods do NOT throw on null values. However, `Cause` arguments in `Outcome.failure(cause)` MUST be non-null (throws `NullPointerException`). Mapping functions passed to `map`, `flatMap` etc. may return null — the result is `Success(null)`.
+Follow Vavr convention: **nulls are permitted as success values.** `Outcome.success(null)` is a valid `Success(null)`, just as Vavr's `Option.some(null)` is a valid `Some(null)`. Factory methods do NOT throw on null values. However, `Cause` arguments in `Outcome.failure(cause)` MUST be non-null (throws `NullPointerException`). Mapping functions passed to `map`, `flatMap` etc. may return null — the result of `map` is `Success(null)`. A null `Outcome`, `AsyncOutcome` or future returned by the function of an instance method such as `flatMap` becomes a `Failure` with a `NullPointerException`.
 
 ### Outcome as records
 
@@ -508,7 +536,7 @@ Use Java 17 sealed interface with record implementations. Records give us `equal
 
 ### AsyncOutcome internals
 
-Internally, `AsyncOutcome<A>` holds a `CompletableFuture<Outcome<A>>` (not `CompletableFuture<A>`). This is critical — the inner future should **never** complete exceptionally for domain errors. It completes exceptionally only for truly unexpected failures (e.g., `OutOfMemoryError`). Domain errors are always represented as `Outcome.Failure` inside the resolved future.
+Internally, `AsyncOutcome<A>` holds a `CompletableFuture<Outcome<A>>` (not `CompletableFuture<A>`). This is critical — the inner future **never** completes exceptionally and never with null. Every error, `OutOfMemoryError` included, is represented as `Outcome.Failure` inside the resolved future. The inner future never leaves the class; `toCompletableFuture()` returns a copy.
 
 The `toCompletionStage()` view method creates a derived `CompletableFuture<A>` that translates `Outcome.Failure` to an exceptional completion with `CauseException`. This allows standard Java code expecting `CompletionStage` to see failures as exceptions, while Outcome-aware code uses the richer native API.
 

@@ -1,0 +1,48 @@
+// The imports that the introduction of the examples names
+import io.vavr.collection.Seq;
+import java.time.Duration;
+import java.util.List;
+
+// Example 1
+record CreateUserRequest(String name, String email) {}
+record UserResponse(long id, String name, String email) {}
+record User(long id, String name, String email) {}
+record HttpResponse(int status, Object body) {}
+interface UserRepository { User save(User user); }
+UserRepository userRepository;
+Outcome<UserResponse> handleCreateUser(CreateUserRequest request) { return null; }
+
+// Example 2
+record Product(long id, String name, double price) {}
+javax.sql.DataSource dataSource;
+Outcome<Product> findProductById(javax.sql.DataSource dataSource, long productId) { return null; }
+
+// Example 3
+record RegistrationForm(String username, String email, int age) {}
+record ValidatedForm(String username, String email, int age) {}
+Outcome<ValidatedForm> validateRegistration(RegistrationForm form) { return null; }
+Outcome<String> validateEmail(String email) { return null; }
+
+// Example 4
+record UserProfile(String name, String email) {}
+record UserOrders(List<String> orderIds) {}
+record UserPreferences(String theme, String locale) {}
+record UserDashboard(UserProfile profile, UserOrders orders, UserPreferences preferences) {}
+interface ProfileService { UserProfile getProfile(long userId); }
+interface OrderService { UserOrders getOrders(long userId); }
+interface PreferenceService { UserPreferences getPreferences(long userId); }
+ProfileService profileService;
+OrderService orderService;
+PreferenceService preferenceService;
+AsyncOutcome<UserDashboard> loadDashboard(long userId) { return null; }
+AsyncOutcome<Seq<UserProfile>> loadMultipleProfiles(List<Long> userIds) { return null; }
+AsyncOutcome<Seq<UserProfile>> loadMultipleProfilesAccumulating(List<Long> userIds) { return null; }
+void renderDashboard(UserDashboard dashboard) {}
+void renderError(String message) {}
+
+// Example 5
+record ApiResponse(int statusCode, String body) {}
+interface HttpClient { ApiResponse get(String url); }
+HttpClient httpClient;
+AsyncOutcome<ApiResponse> callWithTimeout(String url, Duration timeout) { return null; }
+AsyncOutcome<ApiResponse> callWithRetry(String url, int maxAttempts, Duration baseTimeout) { return null; }

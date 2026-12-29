@@ -18,8 +18,8 @@ synchronous and asynchronous result pipelines.
 ## Requirements
 
 - Java 17 or later (uses sealed interfaces and records)
-- Vavr 1.0.1 — included as a **transitive compile dependency** (no manual declaration needed)
-- SLF4J 2.0.16 — **optional** (`provided` scope); add it if you want async trace logging
+- Vavr 1.0.1 — included as a **transitive compile dependency** (no manual declaration needed).
+  It is the only runtime dependency; the library does not log.
 
 ## Quick Start
 
@@ -38,7 +38,7 @@ synchronous and asynchronous result pipelines.
 <dependency>
     <groupId>com.github.Gilmor.outcome</groupId>
     <artifactId>outcome-core</artifactId>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
 </dependency>
 ```
 
@@ -50,12 +50,13 @@ repositories {
 }
 
 dependencies {
-    implementation 'com.github.Gilmor.outcome:outcome-core:0.1.0'
+    implementation 'com.github.Gilmor.outcome:outcome-core:0.2.0'
 }
 ```
 
 If your project uses the Java Module System, add to your `module-info.java`:
 
+<!-- doc-example: skip a directive of a module declaration, not code of a class -->
 ```java
 requires cz.gil.outcome;
 ```
@@ -80,18 +81,26 @@ Outcome<String> skipped = fail.map(n -> "Value: " + n);  // Failure unchanged
 // Recover from failure
 Outcome<Integer> recovered = fail.recover(cause -> -1);  // Success(-1)
 
-// Terminal fold — always produces a wrapped result
-Outcome<String> result = ok.fold(
+// Terminal fold — returns the value itself, one function per state
+String text = ok.fold(
     cause -> "Error: " + cause.message(),
     value -> "Got: " + value
 );
-// Success("Got: 42")
+// "Got: 42"
+
+// The cause without a cast
+String reason = fail.causeOption().map(Cause::message).getOrElse("no error");  // "not found"
 ```
+
+An exception thrown by a function given to `map`, `flatMap`, `recover` and the like is captured as a
+`Failure`; only fatal errors such as `OutOfMemoryError` are rethrown. `fold` leaves the `Outcome` world,
+so any exception thrown by its functions reaches the caller.
 
 ### AsyncOutcome&lt;T&gt; — asynchronous results
 
 ```java
 import cz.gil.outcome.*;
+import java.time.Duration;
 import java.util.concurrent.ForkJoinPool;
 
 // Run async with an explicit executor
@@ -99,8 +108,10 @@ AsyncOutcome<String> async = AsyncOutcome.supply(
     () -> fetchFromDb(), ForkJoinPool.commonPool()
 );
 
-// Chain transforms lazily
-AsyncOutcome<String> upper = async.map(String::toUpperCase);
+// Chain transforms; bound the wait
+AsyncOutcome<String> upper = async
+    .map(String::toUpperCase)
+    .timeout(Duration.ofSeconds(2), Cause.of("database too slow"));
 
 // Block and get a sync Outcome
 Outcome<String> syncResult = upper.join();  // Success("HELLO")
@@ -112,6 +123,22 @@ AsyncOutcome<String> failing = AsyncOutcome.supply(
 Outcome<String> failResult = failing.map(String::toUpperCase).join();
 // failResult is Failure(ExceptionalCause)
 ```
+
+For a callback API, complete the result by hand:
+
+```java
+import cz.gil.outcome.*;
+
+AsyncOutcome.Promise<String> promise = AsyncOutcome.promise();
+client.send("ping",
+    reply -> promise.succeed(reply),
+    error -> promise.fail(Cause.of(error)));
+
+AsyncOutcome<Integer> length = promise.outcome().map(String::length);
+```
+
+Coming from `CompletableFuture`? See
+[From CompletableFuture](docs/migration.md#6-from-completablefuture) for a method-by-method table.
 
 ### Vavr interop
 
@@ -125,7 +152,7 @@ Outcome<Integer> outcome = Outcome.success(42);
 Either<Cause, Integer> either = outcome.toEither();
 
 // From Vavr Either
-Outcome<Integer> back = either.fold(Outcome::failure, Outcome::success);
+Outcome<Integer> back = Outcome.fromEither(either);
 ```
 
 ## Core Types
@@ -140,11 +167,14 @@ Outcome<Integer> back = either.fold(Outcome::failure, Outcome::success);
 ### Creating Cause values
 
 ```java
+import cz.gil.outcome.*;
 import java.io.IOException;
 
 Cause simple    = Cause.of("validation failed");
 Cause fromEx    = Cause.of(new IOException("disk full"));
 Cause composite = Cause.all(Cause.of("field A empty"), Cause.of("field B invalid"));
+
+fromEx.exception();  // Optional with the IOException; empty for the other two
 ```
 
 ## Learn More
@@ -153,8 +183,9 @@ Cause composite = Cause.all(Cause.of("field A empty"), Cause.of("field B invalid
 |----------|-------------|
 | [docs/guide.md](docs/guide.md) | Comprehensive guide |
 | [docs/tutorial.md](docs/tutorial.md) | Step-by-step tutorial |
-| [docs/migration.md](docs/migration.md) | Migration patterns from Optional / Try / exceptions |
-| [docs/api-cookbook.md](docs/api-cookbook.md) | API cookbook & examples |
+| [docs/migration.md](docs/migration.md) | Migration patterns from `Try`, `Either` and `CompletableFuture` |
+| [docs/api-cookbook.md](docs/api-cookbook.md) | API cookbook: every method with a success and a failure path |
+| [docs/examples.md](docs/examples.md) | End-to-end examples |
 | [CHANGELOG.md](CHANGELOG.md) | Release notes |
 
 ## License

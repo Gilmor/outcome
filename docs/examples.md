@@ -4,9 +4,9 @@ Complete, self-contained examples showing how to combine Outcome library feature
 
 **Prerequisites:** Familiarity with `Outcome`, `AsyncOutcome`, and `Cause` basics. See [tutorial.md](tutorial.md) for a learning-oriented introduction or [api-cookbook.md](api-cookbook.md) for per-method reference.
 
-> All examples assume: `import cz.gil.outcome.*;`
+> All examples assume: `import cz.gil.outcome.*;`, `import java.time.Duration;`, `import java.util.List;` and `import io.vavr.collection.Seq;`. Additional imports are shown per-example where needed.
 >
-> Vavr types (`Seq`, `List`, `Tuple`) require `import io.vavr.*;` and `import io.vavr.collection.*;`. Additional JDK imports are shown per-example where needed.
+> `List` is `java.util.List`. Services such as `userRepository`, `httpClient` and `log` stand for those of your application.
 
 ---
 
@@ -20,6 +20,7 @@ A synchronous request handler that validates input, calls a service, and maps th
 record CreateUserRequest(String name, String email) {}
 record UserResponse(long id, String name, String email) {}
 record User(long id, String name, String email) {}
+record HttpResponse(int status, Object body) {}
 ```
 
 ### Implementation
@@ -54,13 +55,13 @@ Outcome<User> createUser(CreateUserRequest req) {
 CreateUserRequest request = new CreateUserRequest("Alice", "alice@example.com");
 Outcome<UserResponse> result = handleCreateUser(request);
 
-// Pattern matching on Success/Failure
-switch (result) {
-    case Outcome.Success<UserResponse> s -> respond(201, s.value());
-    case Outcome.Failure<UserResponse> f -> respond(400, f.cause().message());
-}
+// Collapse both states into the HTTP response; fold returns the value itself
+HttpResponse http = result.fold(
+    cause -> new HttpResponse(400, cause.message()),
+    user -> new HttpResponse(201, user)
+);
 
-// Alternative: use tap for side effects
+// Use tap for side effects
 result.tap(
     user -> log.info("Created user: {} ({})", user.name(), user.id()),
     cause -> log.warn("Create user failed: {}", cause.message())
@@ -72,9 +73,19 @@ UserResponse response = result
     .get();
 ```
 
+With Java 21, a `switch` over the sealed type is an alternative to `fold`:
+
+<!-- doc-example: skip pattern matching for switch needs Java 21 -->
+```java
+switch (result) {
+    case Outcome.Success<UserResponse> s -> respond(201, s.value());
+    case Outcome.Failure<UserResponse> f -> respond(400, f.cause().message());
+}
+```
+
 **Key takeaways:**
 - `flatMap` chains validation into service call — failure short-circuits the entire chain
-- Pattern matching on `Success`/`Failure` gives type-safe access to both paths
+- `fold` or pattern matching on `Success`/`Failure` gives type-safe access to both paths
 - No try/catch blocks anywhere — exceptions from `userRepository.save()` are captured by `Outcome.of()`
 
 ---
@@ -93,6 +104,9 @@ record Product(long id, String name, double price) {}
 
 ```java
 import cz.gil.outcome.*;
+import java.sql.*;
+import java.util.NoSuchElementException;
+import javax.sql.DataSource;
 
 Outcome<Product> findProductById(DataSource dataSource, long productId) {
     return Outcome.of(() -> {
@@ -201,8 +215,8 @@ RegistrationForm form = new RegistrationForm("ab", "invalid", 15);
 Outcome<ValidatedForm> result = validateRegistration(form);
 
 // Inspect all errors
-if (result.isFailure()) {
-    Cause cause = ((Outcome.Failure<ValidatedForm>) result).cause();
+result.peekCause(cause -> {
+    // A single error comes as itself, several as a CompositeCause
     if (cause instanceof CompositeCause composite) {
         System.out.println("Validation errors (" + composite.causes().size() + "):");
         composite.causes().forEach(c -> System.out.println("  - " + c.message()));
@@ -212,7 +226,7 @@ if (result.isFailure()) {
         //   - valid email is required
         //   - must be at least 18 years old
     }
-}
+});
 
 // Alternative: use traverseAccumulating for list-based validation
 List<String> inputs = List.of("valid@email.com", "bad-email", "another@ok.com");
@@ -220,7 +234,7 @@ Outcome<Seq<String>> validated = Outcome.traverseAccumulating(
     inputs,
     email -> validateEmail(email)
 );
-// Failure with CompositeCause if any emails are invalid
+// Failure("valid email is required"): one invalid email, so its cause comes without a CompositeCause
 ```
 
 **Key takeaways:**
@@ -276,7 +290,7 @@ AsyncOutcome<UserDashboard> loadDashboard(long userId) {
     ).map(tuple -> new UserDashboard(tuple._1, tuple._2, tuple._3));
 }
 
-// Fan-out: N parallel calls with sequence
+// Fan-out: N parallel calls with traverse
 AsyncOutcome<Seq<UserProfile>> loadMultipleProfiles(List<Long> userIds) {
     return AsyncOutcome.traverse(
         userIds,
@@ -314,26 +328,26 @@ Outcome<Seq<UserProfile>> allProfiles = profiles.join(Duration.ofSeconds(15));
 AsyncOutcome<Seq<UserProfile>> profilesAccum = loadMultipleProfilesAccumulating(
     List.of(1L, 2L, 3L));
 Outcome<Seq<UserProfile>> accumResult = profilesAccum.join(Duration.ofSeconds(15));
-if (accumResult.isFailure()) {
-    Cause cause = ((Outcome.Failure<?>) accumResult).cause();
+accumResult.peekCause(cause -> {
     if (cause instanceof CompositeCause composite) {
         // See which profile lookups failed
         composite.causes().forEach(c -> log.warn("Profile fetch failed: {}", c.message()));
     }
-}
+});
 ```
 
 **Key takeaways:**
-- `AsyncOutcome.zip` runs service calls truly in parallel — no sequential bottleneck
+- The service calls run in parallel, `AsyncOutcome.zip` combines their results
+- `zip` and `traverse` complete as soon as one call fails, without waiting for the rest; the other calls keep running, nothing is cancelled
 - `traverse` is the N-arity equivalent of `zip` for dynamic-size collections
-- `traverseAccumulating` collects all errors instead of stopping on the first failure
+- `traverseAccumulating` waits for all calls and collects all errors
 - `join(Duration)` adds a safety timeout so the caller never blocks forever
 
 ---
 
 ## Example 5: Timeout + Retry Pattern
 
-Using `timeout()` + `recoverWith()` to implement retry logic with backoff. Each attempt has a deadline, and failures trigger the next attempt.
+Using `timeout()` + `recoverWithAsync()` to implement retry logic with backoff. Each attempt has a deadline, and failures trigger the next attempt.
 
 ### Domain types
 
@@ -368,7 +382,7 @@ AsyncOutcome<ApiResponse> callWithRetry(String url, int maxAttempts, Duration ba
         final Duration timeout = baseTimeout.multipliedBy(1L << attemptNum); // exponential backoff
         final long delayMs = 100L * (1L << attemptNum);
 
-        attempt = attempt.recoverWith(cause -> {
+        attempt = attempt.recoverWithAsync(cause -> {
             log.warn("Attempt {} failed: {}. Retrying with timeout {}...",
                 attemptNum, cause.message(), timeout);
 
@@ -418,6 +432,7 @@ AsyncOutcome<ApiResponse> withFallback = AsyncOutcome.firstSuccess(primary, fall
 
 **Key takeaways:**
 - `timeout()` doesn't cancel the original computation — it races against a deadline
-- `recoverWith()` chains retry attempts — each failed attempt triggers the next
+- After a timeout, the next step may run on the JDK's delay-scheduler thread; here it only logs and starts the next attempt on `pool`. Pass an executor to a step that takes long or blocks
+- `recoverWithAsync()` chains retry attempts — each failed attempt triggers the next
 - Exponential backoff is natural: multiply the timeout and delay for each retry
 - `firstSuccess` provides parallel redundancy — fire both primary and fallback simultaneously

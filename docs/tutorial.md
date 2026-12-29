@@ -16,12 +16,17 @@ signatures and edge cases. This tutorial focuses on *why* and *how*, not exhaust
 import cz.gil.outcome.*;
 ```
 
-For Vavr types used in the production patterns step:
+For the Vavr and JDK types used in later steps (`List`, `Map` and `Set` are those of `java.util`):
 
 ```java
-import io.vavr.control.Either;
-import io.vavr.control.Option;
+import io.vavr.Tuple2;
+import io.vavr.Tuple3;
 import io.vavr.collection.Seq;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.*;
 ```
 
 ---
@@ -87,8 +92,13 @@ Cause cause = new UserNotFound("u-42");
 if (cause instanceof UserNotFound e) {
     System.out.println("Missing user: " + e.userId()); // "Missing user: u-42"
 }
+```
 
-// switch expression — always include a default branch because Cause is extensible
+With Java 21 and later, a `switch` expression handles all variants at once:
+
+<!-- doc-example: skip pattern matching for switch needs Java 21 -->
+```java
+// always include a default branch because Cause is extensible
 String msg = switch (cause) {
     case UserNotFound e  -> "User not found: " + e.userId();
     case EmailTaken e    -> "Email taken: " + e.email();
@@ -206,6 +216,9 @@ if (result instanceof Outcome.Success<User> s) {
 if (result instanceof Outcome.Failure<User> f) {
     System.out.println("Error: " + f.cause().message());
 }
+
+// Only the cause is of interest: causeOption() is Some(cause) on Failure, None on Success
+String problem = result.causeOption().map(Cause::message).getOrElse("no problem");
 ```
 
 **What just happened:** You created a pipeline that reads like prose: find the user, then update
@@ -250,34 +263,26 @@ Outcome<User> withFallback = primary.recoverWith(cause ->
 
 ### `fold` — transform to a different type
 
-> **Important:** `fold` returns `Outcome<R>`, not `R` directly. Call `.get()` if you need
-> the unwrapped value.
-
 ```java
-// Both branches must produce the same type R
-Outcome<String> dto = findUser(new UserId("u-1"))
+// Both branches must produce the same type R; fold returns the R itself
+String message = findUser(new UserId("u-1"))
     .fold(
         cause -> "Error: " + cause.message(),   // failure branch → R
         user  -> "Hello, " + user.name()         // success branch → R
     );
-// dto = Success("Hello, Alice")  — wrapped in Outcome<String>
-
-String message = dto.get();
 // message = "Hello, Alice"
 
 // Failure case
-Outcome<String> errorDto = findUser(new UserId("u-99"))
+String errorMessage = findUser(new UserId("u-99"))
     .fold(
         cause -> "Error: " + cause.message(),
         user  -> "Hello, " + user.name()
     );
-// errorDto = Success("Error: User not found: u-99")
-String errorMessage = errorDto.get();
 // errorMessage = "Error: User not found: u-99"
 ```
 
-> Notice that `fold` always returns `Success<R>` — it handles both branches. The result is
-> wrapped so you can continue chaining if needed.
+> **Important:** `fold` leaves the `Outcome` world. An exception thrown by one of its functions is not
+> captured, it propagates to the caller.
 
 ### `peek`, `peekCause`, `tap` — side effects without changing the value
 
@@ -303,7 +308,8 @@ Outcome<User> any = findUser(new UserId("u-1"))
 **What just happened:** You added error handling to the pipeline without cluttering it with
 try/catch blocks. `recover` and `recoverWith` let failures become successes when you have
 a reasonable alternative. `fold` is the "exit point" that collapses both paths into a single
-value. `peek`/`peekCause`/`tap` are pure observation — they never change the result.
+value. `peek`/`peekCause`/`tap` are observation — they change the result only if your action throws:
+a success becomes a failure, and a failure keeps its original cause and adds the thrown exception.
 
 ---
 
@@ -319,9 +325,9 @@ import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Executors;
 
 // supply — run a blocking call on an executor (explicit Executor is REQUIRED)
-// There is NO zero-argument AsyncOutcome.supply(Supplier) — always provide an Executor.
+// There is NO AsyncOutcome.supply(Supplier) without an executor — always provide one.
 AsyncOutcome<User> fetchAsync = AsyncOutcome.supply(
-    () -> fetchUserFromRemote("u-1"),   // blocking or throwing supplier
+    () -> fetchUserFromRemote("u-1"),   // may block; an exception becomes a Failure
     ForkJoinPool.commonPool()           // required: executor for the async work
 );
 
@@ -333,6 +339,13 @@ AsyncOutcome<User> fromFuture = AsyncOutcome.of(future);
 AsyncOutcome<User> immediate = AsyncOutcome.success(
     new User(new UserId("u-1"), "Alice", "alice@example.com"));
 AsyncOutcome<User> failed    = AsyncOutcome.failure(new UserNotFound("u-99"));
+
+// promise — completed by hand, for APIs that report through a callback
+AsyncOutcome.Promise<User> promise = AsyncOutcome.promise();
+remoteService.getUserWithCallback("u-1",
+    user -> promise.succeed(user),
+    error -> promise.fail(Cause.of(error)));
+AsyncOutcome<User> fromCallback = promise.outcome();
 ```
 
 ### Chaining
@@ -342,15 +355,20 @@ ExecutorService executor = Executors.newCachedThreadPool();
 
 AsyncOutcome<String> pipeline = AsyncOutcome.supply(() -> fetchUserFromRemote("u-1"), executor)
     .map(User::email)                                        // transform value
-    .flatMap(email -> AsyncOutcome.supply(                   // chain another async op
+    .flatMapAsync(email -> AsyncOutcome.supply(              // chain another async op
         () -> lookupProfile(email), executor))
     .map(profile -> profile.displayName())
     .recover(cause -> "Unknown");                            // fallback on any failure
 
 // Blocking completion — join() never throws; returns Outcome<T>
 Outcome<String> result = pipeline.join();
-System.out.println(result.isSuccess() ? result.get() : "Failed: " + result.getCause().message());
+String text = result.fold(cause -> "Failed: " + cause.message(), name -> name);
+System.out.println(text);
 ```
+
+The name of an operation follows from what your function returns. `flatMap` and `recoverWith` take a
+function returning an `Outcome`. `flatMapAsync` and `recoverWithAsync` take one returning an
+`AsyncOutcome`; `mapAsync` and `recoverAsync` one returning a `CompletableFuture`.
 
 ### Timeout
 
@@ -361,8 +379,11 @@ AsyncOutcome<User> withTimeout = AsyncOutcome.supply(() -> slowFetch("u-1"), exe
     .timeout(Duration.ofSeconds(2), Cause.of("User service timeout"));
 
 Outcome<User> timedResult = withTimeout.join();
-// Either Success(user) or Failure(SimpleCause("User service timeout"))
+// Success(user), Failure(SimpleCause("User service timeout")) or the failure of slowFetch itself
 ```
+
+> When the timeout fires, later steps without an executor may run on the JDK's shared delay-scheduler
+> thread. Pass an executor to a later step that takes long or blocks.
 
 ### `join` — blocking completion
 
@@ -378,7 +399,8 @@ Outcome<User> bounded = fetchAsync.join(Duration.ofSeconds(5));
 ### `fold` on `AsyncOutcome`
 
 ```java
-// AsyncOutcome.fold also returns AsyncOutcome<R> (not R, not Outcome<R>)
+// AsyncOutcome.fold returns AsyncOutcome<R>, not R: the result is not known yet.
+// An exception thrown by one of its functions is captured as a Failure.
 AsyncOutcome<String> folded = fetchAsync.fold(
     cause -> "Error: " + cause.message(),
     user  -> "Hello, " + user.name()
@@ -388,9 +410,9 @@ String value = folded.join().get();
 ```
 
 **What just happened:** You built an async pipeline with the same combinators you know from
-`Outcome`. The key difference is that every operation schedules work on an executor and returns
-immediately — the computation runs in the background. `join()` is the exit point that blocks
-until the result is ready. The explicit `Executor` requirement in `supply()` is intentional:
+`Outcome`. The key difference is that every operation returns without waiting for the result — the
+computation runs in the background. A step runs on the thread that completed the previous one, unless
+you give it an executor. `join()` is the exit point that blocks until the result is ready. The explicit `Executor` requirement in `supply()` is intentional:
 it prevents accidental work on the wrong thread pool.
 
 ---
@@ -419,17 +441,20 @@ List<UserId> ids = List.of(new UserId("u-1"), new UserId("u-2"));
 
 // sequence — from Iterable<Outcome<T>> to Outcome<Seq<T>>
 List<Outcome<User>> results = ids.stream()
-    .map(this::findUser)
+    .map(id -> findUser(id))
     .toList();
 Outcome<Seq<User>> all = Outcome.sequence(results);
 // Success(Seq[alice, bob]) if all succeed
-// Failure(first error) if any fail — short-circuits at first failure
+// Failure(first error) if any fail
 
 // traverse — map-then-sequence in one call
 Outcome<Seq<User>> traversed =
     Outcome.traverse(ids, id -> findUser(id));
-// Same result as sequence above, but more concise
+// Same result as sequence above, but it stops calling findUser at the first failure
 ```
+
+`AsyncOutcome` has the same `zip`, `sequence` and `traverse`. They complete as soon as one input fails,
+without waiting for the rest. The other inputs keep running; nothing is cancelled.
 
 ### Accumulating: `zipAccumulating`
 
@@ -441,14 +466,11 @@ Outcome<Integer> ageResult   = validateAge(-1);         // Failure(InvalidInput(
 
 Outcome<Tuple2<String, String>> nameEmail =
     Outcome.zipAccumulating(nameResult, emailResult);
-// Failure(CompositeCause[InvalidInput("email")])
+// Failure(InvalidInput("email"))  — a single error is not wrapped
 
-// For all three values, combine two at a time:
-Outcome<Tuple2<Tuple2<String, String>, Integer>> allValidated =
-    Outcome.zipAccumulating(
-        Outcome.zipAccumulating(nameResult, emailResult),
-        ageResult
-    );
+// 2 to 8 values:
+Outcome<Tuple3<String, String, Integer>> allValidated =
+    Outcome.zipAccumulating(nameResult, emailResult, ageResult);
 // Failure(CompositeCause[InvalidInput("email"), InvalidInput("age")])  ← ALL errors
 ```
 
@@ -497,38 +519,12 @@ where you want to show the user all errors at once.
 
 ## Step 6 — Production Patterns
 
-**What we'll learn:** Logging with trace support, Vavr interop, and CompletionStage integration.
+**What we'll learn:** Logging, Vavr interop, and CompletionStage integration.
 
-### Trace Logging
+### Logging
 
-Outcome integrates with SLF4J for structured trace logging. Add `slf4j-simple` to your test
-classpath to see output during development:
-
-```xml
-<!-- pom.xml test scope -->
-<dependency>
-    <groupId>org.slf4j</groupId>
-    <artifactId>slf4j-simple</artifactId>
-    <version>2.0.9</version>
-    <scope>test</scope>
-</dependency>
-```
-
-Each transformation logs a structured event when the logger is enabled at TRACE level:
-
-```
-operation=map stage=start  value=User{id=u-1, ...}
-operation=map stage=end    value=alice@example.com
-```
-
-No additional code is needed — logging happens inside `map`, `flatMap`, `filter`, etc.
-Set the log level to TRACE in `simplelogger.properties`:
-
-```properties
-org.slf4j.simpleLogger.defaultLogLevel=trace
-```
-
-You can still add your own business-level logging with `peek` and `peekCause`:
+The library itself does not log. Add logging where it means something to your application, with `peek`,
+`peekCause` or `tap` and the logger you already use:
 
 ```java
 findUser(new UserId("u-1"))
@@ -574,12 +570,12 @@ Outcome<User> syncResult = findUser(new UserId("u-1"));
 CompletionStage<User> cs = syncResult.toAsync().toCompletionStage();
 
 // toCompletionStage() — unwraps the Outcome: completes normally on Success,
-// throws CauseException (wrapping the Cause) on Failure.
+// exceptionally with a CauseException (carrying the Cause) on Failure.
 // Use this for Spring WebFlux, reactive pipelines, or any framework expecting CompletionStage.
 AsyncOutcome<User> async = AsyncOutcome.supply(() -> fetchUserFromRemote("u-1"), executor);
 CompletionStage<User> asyncCs = async.toCompletionStage();
 
-// To handle CauseException in a framework callback:
+// To handle CauseException in a framework callback (the JDK wraps it in a CompletionException):
 asyncCs.toCompletableFuture().exceptionally(ex -> {
     if (ex.getCause() instanceof CauseException ce) {
         Cause cause = ce.cause();          // extract typed Cause
@@ -591,11 +587,12 @@ asyncCs.toCompletableFuture().exceptionally(ex -> {
 // toCompletableFuture() — lossless: returns CompletableFuture<Outcome<T>>
 // Use this when callers are Outcome-aware and want to keep the full Outcome.
 CompletableFuture<Outcome<User>> lossless = async.toCompletableFuture();
-// Never throws — the Outcome is preserved inside the future value.
+// Never completes exceptionally by itself — the Outcome is the value of the future.
+// It is an independent copy: cancelling it does not affect async.
 ```
 
-**What just happened:** You wired Outcome into the broader Java ecosystem. SLF4J trace logging
-gives you observability without instrumentation. Vavr interop means you can pass `Outcome` into
+**What just happened:** You wired Outcome into the broader Java ecosystem. `peek` and `peekCause`
+connect a pipeline to the logging you already have. Vavr interop means you can pass `Outcome` into
 any Vavr-aware utility. CompletionStage interop means you can return results to Spring, Reactor,
 or any framework that deals in async stages — bridging the gap between functional pipelines and
 imperative frameworks.
@@ -609,10 +606,11 @@ You've completed the tutorial. Here's what to explore next:
 - **[Comprehensive Guide](guide.md)** — full API reference for every method, edge case, and
   overload. The guide also covers `Cause.of(String, Throwable)`, `mapCause`, `toTry()`,
   and `AsyncOutcome.any()`, which were not covered here.
-- **Migration Patterns** (`migration.md`) — coming soon — practical recipes for migrating
-  from checked exceptions, `Optional`, `CompletableFuture<T>`, and Vavr's `Either`.
-- **API Cookbook** (`api-cookbook.md`) — coming soon — copy-paste recipes for common scenarios:
-  validation pipelines, retry logic, circuit breakers, Spring integration, and more.
+- **[Migration Patterns](migration.md)** — practical recipes for migrating from Vavr's `Try` and
+  `Either` and from `CompletableFuture<T>`.
+- **[API Cookbook](api-cookbook.md)** — quick reference, one entry per method.
+- **[Examples](examples.md)** — end-to-end examples: a validation pipeline, parallel calls, timeout
+  with retry, and more.
 
 ---
 
@@ -622,18 +620,21 @@ You've completed the tutorial. Here's what to explore next:
 |------|------|-------|
 | Create success | `Outcome.success(v)` | `AsyncOutcome.success(v)` |
 | Create failure | `Outcome.failure(cause)` | `AsyncOutcome.failure(cause)` |
-| Capture checked call | `Outcome.of(() -> ...)` | `AsyncOutcome.supply(() -> ..., exec)` |
-| Transform value | `.map(fn)` | `.map(fn)` |
-| Chain pipelines | `.flatMap(fn)` | `.flatMap(fn)` |
-| Filter with cause | `.filter(pred, () -> cause)` | — |
-| Default on failure | `.recover(fn)` | `.recover(fn)` |
-| Alternative pipeline | `.recoverWith(fn)` | `.recoverWith(fn)` |
-| Collapse both paths | `.fold(onCause, onValue)` → `Outcome<R>` | `.fold(...)` → `AsyncOutcome<R>` |
+| Capture a call that may throw | `Outcome.of(() -> ...)` | `AsyncOutcome.supply(() -> ..., exec)` |
+| Complete by hand | — | `AsyncOutcome.promise()` |
+| Transform value | `.map(fn)` | `.map(fn)`, `.mapAsync(fn)` |
+| Chain pipelines | `.flatMap(fn)` | `.flatMap(fn)`, `.flatMapAsync(fn)` |
+| Filter with cause | `.filter(pred, () -> cause)` | `.filter(pred, () -> cause)` |
+| Transform cause | `.mapCause(fn)` | `.mapCause(fn)` |
+| Default on failure | `.recover(fn)` | `.recover(fn)`, `.recoverAsync(fn)` |
+| Alternative pipeline | `.recoverWith(fn)` | `.recoverWith(fn)`, `.recoverWithAsync(fn)` |
+| Collapse both paths | `.fold(onCause, onValue)` → `R` | `.fold(...)` → `AsyncOutcome<R>` |
+| Cause without a cast | `.causeOption()` | `.join().causeOption()` |
 | Side effect on success | `.peek(fn)` | `.peek(fn)` |
 | Side effect on failure | `.peekCause(fn)` | `.peekCause(fn)` |
 | Fail-fast combine two | `Outcome.zip(o1, o2)` | `AsyncOutcome.zip(a1, a2)` |
-| Fail-fast combine many | `Outcome.sequence(list)` | — |
-| Accumulate errors | `Outcome.zipAccumulating(o1, o2)` | — |
+| Fail-fast combine many | `Outcome.sequence(list)` | `AsyncOutcome.sequence(list)` |
+| Accumulate errors | `Outcome.zipAccumulating(o1, o2)` | `AsyncOutcome.zipAccumulating(a1, a2)` |
 | First wins (async) | — | `AsyncOutcome.firstSuccess(...)` |
 | Block async pipeline | — | `.join()` → `Outcome<T>` |
 | Timeout (non-cancel) | — | `.timeout(duration, cause)` |
