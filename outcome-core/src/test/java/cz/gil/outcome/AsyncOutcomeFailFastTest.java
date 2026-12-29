@@ -23,7 +23,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
-/** Item A4 of 0.2.0: fail-fast, accumulating and racing combinators. */
+/** Fail-fast, accumulating and racing combinators. */
 @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class AsyncOutcomeFailFastTest {
 

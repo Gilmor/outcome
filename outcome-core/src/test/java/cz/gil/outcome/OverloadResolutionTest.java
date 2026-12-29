@@ -12,7 +12,7 @@ import io.vavr.Value;
 import org.junit.jupiter.api.Test;
 
 /**
- * S1: every shape of argument to {@code map} and {@code peek} compiles without a cast, although
+ * Every shape of argument to {@code map} and {@code peek} compiles without a cast, although
  * both the checked overload and the one inherited from Vavr {@code Value} apply. A shape that
  * becomes ambiguous again fails the compilation of this class.
  */

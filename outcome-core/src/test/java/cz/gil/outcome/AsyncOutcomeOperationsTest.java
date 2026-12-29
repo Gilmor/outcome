@@ -23,7 +23,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
-/** Items A5 to A8 and A10 of 0.2.0: new and renamed operations, promise, fatal errors. */
+/** Operations mirrored from Outcome, promise, fatal errors. */
 @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class AsyncOutcomeOperationsTest {
 
@@ -37,7 +37,7 @@ class AsyncOutcomeOperationsTest {
         task.run();
     };
 
-    // --- A5, A6: each operation in both states, without and with an executor ---
+    // --- each operation in both states, without and with an executor ---
 
     static Stream<Arguments> operations() {
         Cause mapped = Cause.of("mapped");

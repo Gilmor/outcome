@@ -19,7 +19,7 @@ import io.vavr.control.Validation;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-/** Items S1 to S8 of 0.2.0 on the synchronous types. */
+/** Causes, conversions, fold and side effects on the synchronous types. */
 @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class OutcomeCauseAndConversionTest {
 
@@ -30,7 +30,7 @@ class OutcomeCauseAndConversionTest {
     /** A domain cause that carries nothing but text. */
     record Domain(String message) implements Cause {}
 
-    // --- S1: the checked interfaces are the JDK ones ---
+    // --- the checked interfaces are the JDK ones ---
 
     @Test
     void shouldRethrowCheckedExceptionUnwrappedFromInheritedJdkMethod() {
@@ -77,7 +77,7 @@ class OutcomeCauseAndConversionTest {
         assertThat(Outcome.success(null).causeOption().isEmpty()).isTrue();
     }
 
-    // --- S3 (results and exceptions of each branch: OutcomeTest, section fold) ---
+    // --- fold (results and exceptions of each branch: OutcomeTest, section fold) ---
 
     @Test
     void shouldPropagateCheckedExceptionFromFoldUnchanged() {

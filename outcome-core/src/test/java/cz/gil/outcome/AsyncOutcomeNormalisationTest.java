@@ -35,7 +35,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
-/** Items A1, A2, A3, A9 and A11 of 0.2.0: whatever the inputs do, the result is an Outcome. */
+/** Whatever the inputs do, the result is an Outcome. */
 @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class AsyncOutcomeNormalisationTest {
 
@@ -51,7 +51,7 @@ class AsyncOutcomeNormalisationTest {
             .orElseThrow(() -> new AssertionError("cause without an exception: " + outcome));
     }
 
-    // --- A1: rejected executor, every public method that takes one ---
+    // --- rejected executor, every public method that takes one ---
 
     /** Every public method with an Executor parameter, found by reflection, so none can be forgotten. */
     static Stream<Method> executorMethods() {
@@ -149,7 +149,7 @@ class AsyncOutcomeNormalisationTest {
             .isInstanceOf(RejectedExecutionException.class);
     }
 
-    // --- A1: null results ---
+    // --- null results ---
 
     static Stream<Arguments> nullResults() {
         AsyncOutcome<String> ok = AsyncOutcome.success("ok");
@@ -233,7 +233,7 @@ class AsyncOutcomeNormalisationTest {
         }
     }
 
-    // --- A1: the internal future does not leak ---
+    // --- the internal future does not leak ---
 
     @Test
     void shouldNotBeAffectedByWhatACallerDoesToTheReturnedFuture() {
@@ -258,7 +258,7 @@ class AsyncOutcomeNormalisationTest {
         assertThat(ao.toCompletableFuture().join()).isEqualTo(Outcome.success("real"));
     }
 
-    // --- A2: unwrapping, cancellation of a source ---
+    // --- unwrapping, cancellation of a source ---
 
     @Test
     void shouldUnwrapNestedWrappersOfAFailedFuture() {
@@ -406,7 +406,7 @@ class AsyncOutcomeNormalisationTest {
         assertThat(source).isNotDone();
     }
 
-    // --- A3: durations ---
+    // --- durations ---
 
     @Test
     void shouldNotWaitInJoinWithZeroOrNegativeDuration() {

@@ -38,7 +38,7 @@ synchronous and asynchronous result pipelines.
 <dependency>
     <groupId>com.github.Gilmor.outcome</groupId>
     <artifactId>outcome-core</artifactId>
-    <version>0.2.0</version>
+    <version>0.2.1</version>
 </dependency>
 ```
 
@@ -50,7 +50,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'com.github.Gilmor.outcome:outcome-core:0.2.0'
+    implementation 'com.github.Gilmor.outcome:outcome-core:0.2.1'
 }
 ```
 
