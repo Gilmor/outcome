@@ -565,7 +565,7 @@ class AsyncOutcomeTest {
     @Test
     void shouldRecoverWithAsyncOutcomeOnFailure() {
         AsyncOutcome<String> ao = AsyncOutcome.<String>failure(Cause.of("err"))
-            .recoverWith(c -> AsyncOutcome.success("async-recovered"));
+            .recoverWithAsync(c -> AsyncOutcome.success("async-recovered"));
         Outcome<String> result = ao.join();
 
         assertThat(result).isEqualTo(Outcome.success("async-recovered"));
@@ -577,7 +577,7 @@ class AsyncOutcomeTest {
     void shouldNotInvokeRecoverWithMapperOnSuccess() {
         AtomicBoolean invoked = new AtomicBoolean(false);
         AsyncOutcome<String> ao = AsyncOutcome.success("ok")
-            .recoverWith(c -> { invoked.set(true); return AsyncOutcome.success("recovered"); });
+            .recoverWithAsync(c -> { invoked.set(true); return AsyncOutcome.success("recovered"); });
         Outcome<String> result = ao.join();
 
         assertThat(invoked.get()).isFalse();
@@ -658,7 +658,7 @@ class AsyncOutcomeTest {
     void shouldCaptureFlattenExceptionAsFailureInRecoverWith() {
         RuntimeException ex = new RuntimeException("recoverWith blew up");
         AsyncOutcome<String> ao = AsyncOutcome.<String>failure(Cause.of("err"))
-            .recoverWith(c -> { throw ex; });
+            .recoverWithAsync(c -> { throw ex; });
         Outcome<String> result = ao.join();
 
         assertThat(result.isFailure()).isTrue();
@@ -674,7 +674,8 @@ class AsyncOutcomeTest {
         Outcome<String> result = ao.join();
 
         assertThat(result.isFailure()).isTrue();
-        assertThat(((Outcome.Failure<String>) result).cause().message()).isEqualTo("peekCause blew up");
+        assertThat(((CompositeCause) ((Outcome.Failure<String>) result).cause()).causes())
+            .containsExactly(Cause.of("err"), Cause.of(ex));
         assertThat(ao.toCompletableFuture().isCompletedExceptionally()).isFalse();
     }
 
@@ -794,7 +795,7 @@ class AsyncOutcomeTest {
             r.run();
         };
         AsyncOutcome<String> ao = AsyncOutcome.<String>failure(Cause.of("err"))
-            .recoverWith(c -> AsyncOutcome.success("recovered"), trackingExecutor);
+            .recoverWithAsync(c -> AsyncOutcome.success("recovered"), trackingExecutor);
         Outcome<String> result = ao.join();
 
         assertThat(result).isEqualTo(Outcome.success("recovered"));

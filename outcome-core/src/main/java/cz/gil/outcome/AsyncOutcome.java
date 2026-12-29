@@ -1,10 +1,9 @@
 package cz.gil.outcome;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Objects;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -21,9 +20,10 @@ import io.vavr.collection.Seq;
  * <p>{@code AsyncOutcome<T>} is the asynchronous counterpart of {@link Outcome}. It models
  * computations that will eventually resolve to either a {@link Outcome.Success Success} or a
  * {@link Outcome.Failure Failure}, while preserving the invariant that the internal
- * {@code CompletableFuture} <em>never completes exceptionally</em> for user-code errors — all
- * exceptions from user-supplied lambdas are captured as {@code Failure(Cause.of(throwable))}
- * (NFR10).
+ * {@code CompletableFuture} <em>never completes exceptionally</em> and never with null — an
+ * exception from a user-supplied lambda, a failed or cancelled source future, a task rejected by
+ * an executor and a null where an outcome or a future was expected are all captured as a
+ * {@code Failure} (NFR10).
  *
  * <h2>Explicit Executor Model</h2>
  *
@@ -31,13 +31,31 @@ import io.vavr.collection.Seq;
  * Every operation that requires an executor takes an explicit {@link java.util.concurrent.Executor}
  * parameter. This makes thread-pool usage visible and predictable — no hidden parallelism.
  *
+ * <p>If the executor rejects a task, the result is {@code Failure(Cause.of(rejection))} with the
+ * {@link java.util.concurrent.RejectedExecutionException}; it is never thrown to the caller. If the
+ * {@code AsyncOutcome} the operation was called on had failed already, its cause is kept:
+ * {@code Failure(Cause.all(cause, Cause.of(rejection)))}.
+ *
+ * <h2>Fatal errors</h2>
+ *
+ * <p>{@link Outcome} rethrows fatal errors ({@link OutOfMemoryError} and the like) to its caller.
+ * {@code AsyncOutcome} captures them as a {@code Failure}: there is no caller to rethrow to, and a
+ * future that never completes would be worse.
+ *
+ * <h2>Cancellation</h2>
+ *
+ * <p>Cancellation is not propagated to a source future. A timeout, a fail-fast combinator that
+ * already has its result or a cancelled copy from {@link #toCompletableFuture()} leaves the source
+ * running. In the other direction, a source that is cancelled gives a {@code Failure} with the
+ * {@link java.util.concurrent.CancellationException}.
+ *
  * <h2>Relationship to {@code Outcome}</h2>
  *
  * <ul>
  *   <li>{@code Outcome<T>} — synchronous, immediately available result</li>
  *   <li>{@code AsyncOutcome<T>} — asynchronous, wraps a {@code CompletableFuture<Outcome<T>>}</li>
  *   <li>Use {@link #join()} or {@link #join(java.time.Duration)} to block and unwrap to {@code Outcome<T>}</li>
- *   <li>Use {@link #toCompletableFuture()} for lossless access to the underlying future</li>
+ *   <li>Use {@link #toCompletableFuture()} for a lossless copy as a {@code CompletableFuture<Outcome<T>>}</li>
  *   <li>Use {@link #toCompletionStage()} for interop with APIs expecting {@code CompletionStage<T>}</li>
  * </ul>
  *
@@ -51,6 +69,10 @@ import io.vavr.collection.Seq;
  *   <li>{@link #of(java.util.concurrent.CompletableFuture, java.util.function.Function)} — wraps a raw CF with custom error mapping</li>
  *   <li>{@link #supply(java.util.function.Supplier, java.util.concurrent.Executor)} — runs a supplier on an executor</li>
  *   <li>{@link #supplyOutcome(java.util.function.Supplier, java.util.concurrent.Executor)} — runs a supplier returning {@code Outcome} on an executor</li>
+ *   <li>{@link #fromOutcome(Outcome)} — lifts an already known {@code Outcome}</li>
+ *   <li>{@link #fromCompletableFuture(java.util.concurrent.CompletableFuture)} — wraps a CF that already holds an {@code Outcome}</li>
+ *   <li>{@link #promise()} — completed by hand, for callback APIs</li>
+ *   <li>{@link #narrow(AsyncOutcome)} — safe covariant cast helper</li>
  * </ul>
  *
  * <p>Transformations:
@@ -59,6 +81,9 @@ import io.vavr.collection.Seq;
  *   <li>{@link #mapAsync(Outcome.CheckedFunction)} — transforms the success value via a CF-returning function</li>
  *   <li>{@link #flatMap(Outcome.CheckedFunction)} — chains with an Outcome-returning function</li>
  *   <li>{@link #flatMapAsync(Outcome.CheckedFunction)} — chains with an AsyncOutcome-returning function</li>
+ *   <li>{@link #mapCause(Outcome.CheckedFunction)} — transforms the failure cause</li>
+ *   <li>{@link #flatMapCause(Outcome.CheckedFunction)} — transforms the failure cause with an Outcome-returning function</li>
+ *   <li>{@link #filter(Outcome.CheckedPredicate, java.util.function.Supplier)} — filters the success value by a predicate</li>
  * </ul>
  *
  * <p>Side effects:
@@ -71,13 +96,16 @@ import io.vavr.collection.Seq;
  * <p>Recovery:
  * <ul>
  *   <li>{@link #recover(Outcome.CheckedFunction)} — maps failure cause to a success value</li>
- *   <li>{@link #recoverWith(Outcome.CheckedFunction)} — maps failure cause to a new AsyncOutcome</li>
- *   <li>{@link #orElse(Outcome.CheckedSupplier)} — provides an alternative AsyncOutcome on failure</li>
+ *   <li>{@link #recoverAsync(Outcome.CheckedFunction)} — maps failure cause to a value via a CF-returning function</li>
+ *   <li>{@link #recoverWith(Outcome.CheckedFunction)} — maps failure cause to a new Outcome</li>
+ *   <li>{@link #recoverWithAsync(Outcome.CheckedFunction)} — maps failure cause to a new AsyncOutcome</li>
+ *   <li>{@link #orElse(Outcome.CheckedSupplier)}, {@link #orElse(AsyncOutcome)} — provides an alternative AsyncOutcome on failure</li>
  * </ul>
  *
  * <p>Terminal / blocking:
  * <ul>
  *   <li>{@link #fold(Outcome.CheckedFunction, Outcome.CheckedFunction)} — catamorphism, maps both branches</li>
+ *   <li>{@link #isDone()} — tells whether the result is known, without blocking</li>
  *   <li>{@link #join()} — blocks until completion, returns {@code Outcome<T>}</li>
  *   <li>{@link #join(java.time.Duration)} — blocks with timeout, returns {@code Outcome<T>}</li>
  * </ul>
@@ -96,7 +124,7 @@ import io.vavr.collection.Seq;
  *   <li>{@link #zipAccumulating} (2–8) — error-accumulating parallel combination</li>
  *   <li>{@link #sequenceAccumulating(Iterable)} — error-accumulating parallel sequencing</li>
  *   <li>{@link #traverseAccumulating(Iterable, Outcome.CheckedFunction)} — error-accumulating parallel traverse</li>
- *   <li>{@link #firstSuccess(AsyncOutcome[])} — races inputs, returns first success</li>
+ *   <li>{@link #firstSuccess(AsyncOutcome[])}, {@link #firstSuccess(Iterable)} — races inputs, returns first success</li>
  *   <li>{@link #any(AsyncOutcome[])} — races inputs, returns first to complete</li>
  * </ul>
  *
@@ -130,8 +158,10 @@ import io.vavr.collection.Seq;
  */
 public final class AsyncOutcome<T> {
 
-    private static final Logger logger = LoggerFactory.getLogger(AsyncOutcome.class);
-
+    /**
+     * Never completes exceptionally and never with null. Must not leave this class: a caller could
+     * cancel or complete it.
+     */
     private final CompletableFuture<Outcome<T>> future;
 
     private AsyncOutcome(CompletableFuture<Outcome<T>> future) {
@@ -201,6 +231,15 @@ public final class AsyncOutcome<T> {
      * {@code Failure(Cause.of(throwable))}. The resulting internal CF never completes
      * exceptionally — the CF invariant (NFR10) is preserved.
      *
+     * <p>{@code CompletionException} and {@code ExecutionException} wrappers are removed first, so
+     * the cause holds the original exception; a {@link CauseException} gives back the {@link Cause}
+     * it carries. A cancelled {@code cf} gives a {@code Failure} whose {@link Cause#exception()} is
+     * the {@code CancellationException}.
+     *
+     * <p>Cancellation does not travel the other way: nothing done to the returned
+     * {@code AsyncOutcome}, a {@link #timeout} included, cancels {@code cf}. Keep a reference to
+     * {@code cf} if you need to cancel it.
+     *
      * @param cf the {@code CompletableFuture} to wrap (must not be null)
      * @param <T> the type of the success value
      * @return an {@code AsyncOutcome} that resolves when {@code cf} completes
@@ -221,27 +260,19 @@ public final class AsyncOutcome<T> {
      */
     public static <T> AsyncOutcome<T> of(CompletableFuture<T> cf) {
         Objects.requireNonNull(cf, "cf must not be null");
-        CompletableFuture<Outcome<T>> wrapped = cf.handle((value, throwable) -> {
-            if (throwable != null) {
-                Cause cause = Cause.of(throwable);
-                if (logger.isTraceEnabled()) {
-                    logger.trace("operation=of stage=failure_capture cause_type={} message={}",
-                        throwable.getClass().getSimpleName(), cause.message());
-                }
-                return Outcome.failure(cause);
-            }
-            return Outcome.success(value);
-        });
-        return new AsyncOutcome<>(wrapped);
+        return new AsyncOutcome<>(cf.handle((value, throwable) ->
+            throwable != null ? captured(unwrap(throwable)) : Outcome.success(value)));
     }
 
     /**
      * Wraps a {@code CompletableFuture<T>} with a custom error mapper.
      *
      * <p>Normal completion maps to {@code Success(value)}; exceptional completion is passed to
-     * {@code errorMapper} to produce a custom {@link Cause}. If the error mapper itself throws,
-     * the exception is captured as {@code Failure(Cause.of(throwable))}. The resulting internal
-     * CF never completes exceptionally.
+     * {@code errorMapper} to produce a custom {@link Cause}. The mapper receives the original
+     * exception, without {@code CompletionException} and {@code ExecutionException} wrappers; for a
+     * cancelled {@code cf} it is the {@code CancellationException}. If the error mapper itself
+     * throws or returns null, that is captured as a {@code Failure}. The resulting internal
+     * CF never completes exceptionally, and {@code cf} is never cancelled from here.
      *
      * @param cf the {@code CompletableFuture} to wrap (must not be null)
      * @param errorMapper function to convert a throwable into a custom {@link Cause} (must not be null)
@@ -266,22 +297,90 @@ public final class AsyncOutcome<T> {
     public static <T> AsyncOutcome<T> of(CompletableFuture<T> cf, Function<Throwable, Cause> errorMapper) {
         Objects.requireNonNull(cf, "cf must not be null");
         Objects.requireNonNull(errorMapper, "errorMapper must not be null");
-        CompletableFuture<Outcome<T>> wrapped = cf.handle((value, throwable) -> {
+        return new AsyncOutcome<>(cf.handle((value, throwable) ->
+            throwable == null ? Outcome.success(value) : capture(() -> Outcome.failure(Objects.requireNonNull(
+                errorMapper.apply(unwrap(throwable)), "errorMapper returned null Cause")))));
+    }
+
+    /**
+     * Lifts an {@code Outcome} into an already-completed {@code AsyncOutcome}.
+     *
+     * <p>The same as {@link Outcome#toAsync()}, usable as a method reference or where the
+     * {@code Outcome} is an argument.
+     *
+     * @param outcome the outcome to lift (must not be null)
+     * @param <T> the type of the success value
+     * @return an already-completed {@code AsyncOutcome} containing {@code outcome}
+     * @throws NullPointerException if {@code outcome} is null
+     *
+     * <pre>{@code
+     * AsyncOutcome<Integer> ao = AsyncOutcome.fromOutcome(Outcome.of(() -> Integer.parseInt("42")));
+     * // ao resolves to Success(42)
+     *
+     * AsyncOutcome<Integer> failed = AsyncOutcome.fromOutcome(Outcome.failure(Cause.of("error")));
+     * // failed resolves to Failure(Cause("error"))
+     * }</pre>
+     */
+    public static <T> AsyncOutcome<T> fromOutcome(Outcome<? extends T> outcome) {
+        Objects.requireNonNull(outcome, "outcome must not be null");
+        return new AsyncOutcome<>(CompletableFuture.completedFuture(Outcome.narrow(outcome)));
+    }
+
+    /**
+     * Wraps a {@code CompletableFuture} that already holds an {@code Outcome}, without nesting it.
+     *
+     * <p>The inverse of {@link #toCompletableFuture()}. The {@code Outcome} is taken as it is. An
+     * exceptional completion, a cancellation and a null {@code Outcome} are a {@code Failure}, as
+     * in {@link #of(CompletableFuture)}. Nothing done to the returned {@code AsyncOutcome} cancels
+     * {@code cf}.
+     *
+     * @param cf the future to wrap (must not be null)
+     * @param <T> the type of the success value
+     * @return an {@code AsyncOutcome} that resolves when {@code cf} completes
+     * @throws NullPointerException if {@code cf} is null
+     *
+     * <pre>{@code
+     * CompletableFuture<Outcome<String>> cf = AsyncOutcome.success("hello").toCompletableFuture();
+     * AsyncOutcome<String> ao = AsyncOutcome.fromCompletableFuture(cf);
+     * // ao resolves to Success("hello")
+     *
+     * AsyncOutcome<String> failed = AsyncOutcome.fromCompletableFuture(
+     *     CompletableFuture.failedFuture(new RuntimeException("boom")));
+     * // failed resolves to Failure(Cause.of(RuntimeException("boom")))
+     * }</pre>
+     */
+    public static <T> AsyncOutcome<T> fromCompletableFuture(CompletableFuture<Outcome<T>> cf) {
+        Objects.requireNonNull(cf, "cf must not be null");
+        return new AsyncOutcome<>(cf.handle((outcome, throwable) -> {
             if (throwable != null) {
-                try {
-                    return Outcome.failure(errorMapper.apply(throwable));
-                } catch (Throwable t) {
-                    Cause cause = Cause.of(t);
-                    if (logger.isTraceEnabled()) {
-                        logger.trace("operation=of stage=failure_capture cause_type={} message={}",
-                            t.getClass().getSimpleName(), cause.message());
-                    }
-                    return Outcome.failure(cause);
-                }
+                return captured(unwrap(throwable));
             }
-            return Outcome.success(value);
-        });
-        return new AsyncOutcome<>(wrapped);
+            return outcome != null ? outcome
+                : captured(new NullPointerException("future completed with null Outcome"));
+        }));
+    }
+
+    /**
+     * Narrows a widened {@code AsyncOutcome<? extends T>} to {@code AsyncOutcome<T>}.
+     *
+     * <p>This is a safe covariant cast helper, the counterpart of {@link Outcome#narrow(Outcome)}:
+     * an {@code AsyncOutcome} only ever produces values.
+     *
+     * @param asyncOutcome the {@code AsyncOutcome} to narrow (must not be null)
+     * @param <T> the target type
+     * @return the same instance with a narrowed type
+     * @throws NullPointerException if {@code asyncOutcome} is null
+     *
+     * <pre>{@code
+     * AsyncOutcome<Integer> ints = AsyncOutcome.success(42);
+     * AsyncOutcome<Number> numbers = AsyncOutcome.narrow(ints);
+     * // numbers is the same instance as ints
+     * }</pre>
+     */
+    @SuppressWarnings("unchecked")
+    public static <T> AsyncOutcome<T> narrow(AsyncOutcome<? extends T> asyncOutcome) {
+        Objects.requireNonNull(asyncOutcome, "asyncOutcome must not be null");
+        return (AsyncOutcome<T>) asyncOutcome;
     }
 
     /**
@@ -292,8 +391,12 @@ public final class AsyncOutcome<T> {
      * {@code Failure(Cause.of(throwable))}. Unlike {@code CompletableFuture.supplyAsync()},
      * the executor is always explicit — no hidden {@code ForkJoinPool} usage.
      *
+     * <p>If the executor rejects the task, nothing is thrown here: the result is
+     * {@code Failure(Cause.of(rejection))}.
+     *
      * @param supplier the supplier to execute (must not be null)
-     * @param executor the executor to run the supplier on (must not be null)
+     * @param executor the executor to run the supplier on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
      * @param <T> the type of the success value
      * @return an {@code AsyncOutcome} that resolves when the supplier completes
      * @throws NullPointerException if {@code supplier} or {@code executor} is null
@@ -315,26 +418,7 @@ public final class AsyncOutcome<T> {
     public static <T> AsyncOutcome<T> supply(Supplier<T> supplier, Executor executor) {
         Objects.requireNonNull(supplier, "supplier must not be null");
         Objects.requireNonNull(executor, "executor must not be null");
-        if (logger.isTraceEnabled()) {
-            logger.trace("operation=supply stage=executor_handoff executor={}",
-                executor.getClass().getSimpleName());
-        }
-        CompletableFuture<Outcome<T>> cf = CompletableFuture.supplyAsync(
-            () -> {
-                try {
-                    return Outcome.success(supplier.get());
-                } catch (Throwable t) {
-                    Cause cause = Cause.of(t);
-                    if (logger.isTraceEnabled()) {
-                        logger.trace("operation=supply stage=failure_capture cause_type={} message={}",
-                            t.getClass().getSimpleName(), cause.message());
-                    }
-                    return Outcome.failure(cause);
-                }
-            },
-            executor
-        );
-        return new AsyncOutcome<>(cf);
+        return start(() -> Outcome.success(supplier.get()), executor);
     }
 
     /**
@@ -343,13 +427,16 @@ public final class AsyncOutcome<T> {
      * <p>The supplier is executed asynchronously on the provided executor. The returned
      * {@code Outcome} is preserved unchanged — if the supplier returns a {@code Failure},
      * it remains a {@code Failure}. Any thrown {@code Throwable} is captured as
-     * {@code Failure(Cause.of(throwable))}.
+     * {@code Failure(Cause.of(throwable))}. A null {@code Outcome} is a {@code Failure} with a
+     * {@code NullPointerException}. If the executor rejects the task, nothing is thrown here: the
+     * result is {@code Failure(Cause.of(rejection))}.
      *
      * <p>This is useful when a blocking call already returns {@code Outcome<T>} and you want
      * to run it asynchronously without double-wrapping.
      *
      * @param supplier the supplier returning an {@code Outcome} (must not be null)
-     * @param executor the executor to run the supplier on (must not be null)
+     * @param executor the executor to run the supplier on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
      * @param <T> the type of the success value
      * @return an {@code AsyncOutcome} that resolves when the supplier completes
      * @throws NullPointerException if {@code supplier} or {@code executor} is null
@@ -377,26 +464,30 @@ public final class AsyncOutcome<T> {
     public static <T> AsyncOutcome<T> supplyOutcome(Supplier<Outcome<T>> supplier, Executor executor) {
         Objects.requireNonNull(supplier, "supplier must not be null");
         Objects.requireNonNull(executor, "executor must not be null");
-        if (logger.isTraceEnabled()) {
-            logger.trace("operation=supplyOutcome stage=executor_handoff executor={}",
-                executor.getClass().getSimpleName());
-        }
-        CompletableFuture<Outcome<T>> cf = CompletableFuture.supplyAsync(
-            () -> {
-                try {
-                    return supplier.get();
-                } catch (Throwable t) {
-                    Cause cause = Cause.of(t);
-                    if (logger.isTraceEnabled()) {
-                        logger.trace("operation=supplyOutcome stage=failure_capture cause_type={} message={}",
-                            t.getClass().getSimpleName(), cause.message());
-                    }
-                    return Outcome.failure(cause);
-                }
-            },
-            executor
-        );
-        return new AsyncOutcome<>(cf);
+        return start(() -> Objects.requireNonNull(supplier.get(), "supplier returned null Outcome"), executor);
+    }
+
+    /**
+     * Creates a {@link Promise}: an {@code AsyncOutcome} that you complete by hand.
+     *
+     * <p>Meant for callback APIs. Give {@link Promise#outcome()} to the consumer and keep the
+     * promise for the producer. An outcome whose promise is never completed stays pending; use
+     * {@link #timeout} to bound it.
+     *
+     * @param <T> the type of the success value
+     * @return a new, not yet completed promise
+     *
+     * <pre>{@code
+     * Executor executor = Executors.newSingleThreadExecutor();
+     * AsyncOutcome.Promise<String> promise = AsyncOutcome.promise();
+     * executor.execute(() -> promise.succeed("hello"));
+     *
+     * AsyncOutcome<Integer> length = promise.outcome().map(String::length);
+     * // length resolves to Success(5)
+     * }</pre>
+     */
+    public static <T> Promise<T> promise() {
+        return new Promise<>();
     }
 
     // --- Core operations ---
@@ -433,28 +524,7 @@ public final class AsyncOutcome<T> {
      */
     public <U> AsyncOutcome<U> map(Outcome.CheckedFunction<? super T, ? extends U> mapper) {
         Objects.requireNonNull(mapper, "mapper must not be null");
-        return new AsyncOutcome<>(future.thenApply(outcome -> {
-            try {
-                Outcome<U> result = outcome.map(mapper);
-                // Outcome.Success.map() catches mapper exceptions internally and returns Failure.
-                // Detect this case and log failure_capture for the captured exception.
-                if (outcome.isSuccess() && result.isFailure() && logger.isTraceEnabled()) {
-                    Cause cause = ((Outcome.Failure<U>) result).cause();
-                    if (cause instanceof Cause.ExceptionalCause ec) {
-                        logger.trace("operation=map stage=failure_capture cause_type={} message={}",
-                            ec.throwable().getClass().getSimpleName(), cause.message());
-                    }
-                }
-                return result;
-            } catch (Throwable t) {
-                Cause cause = Cause.of(t);
-                if (logger.isTraceEnabled()) {
-                    logger.trace("operation=map stage=failure_capture cause_type={} message={}",
-                        t.getClass().getSimpleName(), cause.message());
-                }
-                return Outcome.failure(cause);
-            }
-        }));
+        return then(outcome -> outcome.map(mapper));
     }
 
     /**
@@ -465,7 +535,8 @@ public final class AsyncOutcome<T> {
      * {@code Failure(Cause.of(throwable))} (NFR10).
      *
      * @param mapper the function to apply to the success value (must not be null)
-     * @param executor the executor to run the mapper on (must not be null)
+     * @param executor the executor to run the mapper on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
      * @param <U> the type of the mapped value
      * @return a new {@code AsyncOutcome<U>} with the mapped value, or the original failure
      * @throws NullPointerException if {@code mapper} or {@code executor} is null
@@ -478,7 +549,7 @@ public final class AsyncOutcome<T> {
      * AsyncOutcome<Integer> mapped = ao.map(String::length, executor);
      * // mapped resolves to Success(5)
      *
-     * // Failure path — mapper not invoked, executor not used
+     * // Failure path — mapper not invoked
      * AsyncOutcome<String> failed = AsyncOutcome.failure(Cause.of("error"));
      * AsyncOutcome<Integer> result = failed.map(String::length, executor);
      * // result resolves to Failure(Cause("error"))
@@ -487,22 +558,7 @@ public final class AsyncOutcome<T> {
     public <U> AsyncOutcome<U> map(Outcome.CheckedFunction<? super T, ? extends U> mapper, Executor executor) {
         Objects.requireNonNull(mapper, "mapper must not be null");
         Objects.requireNonNull(executor, "executor must not be null");
-        if (logger.isTraceEnabled()) {
-            logger.trace("operation=map stage=executor_handoff executor={}",
-                executor.getClass().getSimpleName());
-        }
-        return new AsyncOutcome<>(future.thenApplyAsync(outcome -> {
-            try {
-                return outcome.map(mapper);
-            } catch (Throwable t) {
-                Cause cause = Cause.of(t);
-                if (logger.isTraceEnabled()) {
-                    logger.trace("operation=map stage=failure_capture cause_type={} message={}",
-                        t.getClass().getSimpleName(), cause.message());
-                }
-                return Outcome.failure(cause);
-            }
-        }, executor));
+        return then(outcome -> outcome.map(mapper), executor);
     }
 
     /**
@@ -543,25 +599,8 @@ public final class AsyncOutcome<T> {
      */
     public <U> AsyncOutcome<U> mapAsync(Outcome.CheckedFunction<? super T, ? extends CompletableFuture<U>> mapper) {
         Objects.requireNonNull(mapper, "mapper must not be null");
-        CompletableFuture<Outcome<U>> result = future.thenCompose(outcome -> {
-            if (outcome.isSuccess()) {
-                try {
-                    CompletableFuture<U> cf = mapper.apply(outcome.get());
-                    Objects.requireNonNull(cf, "mapper returned null CompletableFuture");
-                    return AsyncOutcome.of(cf).toCompletableFuture();
-                } catch (Throwable t) {
-                    Cause cause = Cause.of(t);
-                    if (logger.isTraceEnabled()) {
-                        logger.trace("operation=mapAsync stage=failure_capture cause_type={} message={}",
-                            t.getClass().getSimpleName(), cause.message());
-                    }
-                    return CompletableFuture.completedFuture(Outcome.failure(cause));
-                }
-            }
-            Cause cause = ((Outcome.Failure<T>) outcome).cause();
-            return CompletableFuture.completedFuture(Outcome.failure(cause));
-        });
-        return new AsyncOutcome<>(result);
+        return thenAsync(outcome -> onSuccess(outcome, value ->
+            of(Objects.requireNonNull(mapper.applyChecked(value), "mapper returned null CompletableFuture")).future));
     }
 
     /**
@@ -573,7 +612,8 @@ public final class AsyncOutcome<T> {
      * to preserve the CF invariant (NFR10).
      *
      * @param mapper the function returning a {@code CompletableFuture<U>} (must not be null)
-     * @param executor the executor to run the mapper on (must not be null)
+     * @param executor the executor to run the mapper on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
      * @param <U> the type of the mapped value
      * @return a new {@code AsyncOutcome<U>} with the mapped value, or the original failure
      * @throws NullPointerException if {@code mapper} or {@code executor} is null
@@ -597,29 +637,8 @@ public final class AsyncOutcome<T> {
     public <U> AsyncOutcome<U> mapAsync(Outcome.CheckedFunction<? super T, ? extends CompletableFuture<U>> mapper, Executor executor) {
         Objects.requireNonNull(mapper, "mapper must not be null");
         Objects.requireNonNull(executor, "executor must not be null");
-        if (logger.isTraceEnabled()) {
-            logger.trace("operation=mapAsync stage=executor_handoff executor={}",
-                executor.getClass().getSimpleName());
-        }
-        CompletableFuture<Outcome<U>> result = future.thenComposeAsync(outcome -> {
-            if (outcome.isSuccess()) {
-                try {
-                    CompletableFuture<U> cf = mapper.apply(outcome.get());
-                    Objects.requireNonNull(cf, "mapper returned null CompletableFuture");
-                    return AsyncOutcome.of(cf).toCompletableFuture();
-                } catch (Throwable t) {
-                    Cause cause = Cause.of(t);
-                    if (logger.isTraceEnabled()) {
-                        logger.trace("operation=mapAsync stage=failure_capture cause_type={} message={}",
-                            t.getClass().getSimpleName(), cause.message());
-                    }
-                    return CompletableFuture.completedFuture(Outcome.failure(cause));
-                }
-            }
-            Cause cause = ((Outcome.Failure<T>) outcome).cause();
-            return CompletableFuture.completedFuture(Outcome.failure(cause));
-        }, executor);
-        return new AsyncOutcome<>(result);
+        return thenAsync(outcome -> onSuccess(outcome, value ->
+            of(Objects.requireNonNull(mapper.applyChecked(value), "mapper returned null CompletableFuture")).future), executor);
     }
 
     /**
@@ -657,18 +676,7 @@ public final class AsyncOutcome<T> {
      */
     public <U> AsyncOutcome<U> flatMap(Outcome.CheckedFunction<? super T, ? extends Outcome<? extends U>> mapper) {
         Objects.requireNonNull(mapper, "mapper must not be null");
-        return new AsyncOutcome<>(future.thenApply(outcome -> {
-            try {
-                return outcome.flatMap(mapper);
-            } catch (Throwable t) {
-                Cause cause = Cause.of(t);
-                if (logger.isTraceEnabled()) {
-                    logger.trace("operation=flatMap stage=failure_capture cause_type={} message={}",
-                        t.getClass().getSimpleName(), cause.message());
-                }
-                return Outcome.failure(cause);
-            }
-        }));
+        return then(outcome -> outcome.flatMap(mapper));
     }
 
     /**
@@ -679,7 +687,8 @@ public final class AsyncOutcome<T> {
      * Exceptions captured as {@code Failure(Cause.of(throwable))} (NFR10).
      *
      * @param mapper the function returning an {@code Outcome<U>} (must not be null)
-     * @param executor the executor to run the mapper on (must not be null)
+     * @param executor the executor to run the mapper on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
      * @param <U> the type of the mapped value
      * @return a new {@code AsyncOutcome<U>} with the flattened result, or the original failure
      * @throws NullPointerException if {@code mapper} or {@code executor} is null
@@ -703,22 +712,7 @@ public final class AsyncOutcome<T> {
     public <U> AsyncOutcome<U> flatMap(Outcome.CheckedFunction<? super T, ? extends Outcome<? extends U>> mapper, Executor executor) {
         Objects.requireNonNull(mapper, "mapper must not be null");
         Objects.requireNonNull(executor, "executor must not be null");
-        if (logger.isTraceEnabled()) {
-            logger.trace("operation=flatMap stage=executor_handoff executor={}",
-                executor.getClass().getSimpleName());
-        }
-        return new AsyncOutcome<>(future.thenApplyAsync(outcome -> {
-            try {
-                return outcome.flatMap(mapper);
-            } catch (Throwable t) {
-                Cause cause = Cause.of(t);
-                if (logger.isTraceEnabled()) {
-                    logger.trace("operation=flatMap stage=failure_capture cause_type={} message={}",
-                        t.getClass().getSimpleName(), cause.message());
-                }
-                return Outcome.failure(cause);
-            }
-        }, executor));
+        return then(outcome -> outcome.flatMap(mapper), executor);
     }
 
     /**
@@ -760,25 +754,8 @@ public final class AsyncOutcome<T> {
      */
     public <U> AsyncOutcome<U> flatMapAsync(Outcome.CheckedFunction<? super T, ? extends AsyncOutcome<U>> mapper) {
         Objects.requireNonNull(mapper, "mapper must not be null");
-        CompletableFuture<Outcome<U>> result = future.thenCompose(outcome -> {
-            if (outcome.isSuccess()) {
-                try {
-                    AsyncOutcome<U> next = mapper.apply(outcome.get());
-                    Objects.requireNonNull(next, "mapper returned null AsyncOutcome");
-                    return next.toCompletableFuture();
-                } catch (Throwable t) {
-                    Cause cause = Cause.of(t);
-                    if (logger.isTraceEnabled()) {
-                        logger.trace("operation=flatMapAsync stage=failure_capture cause_type={} message={}",
-                            t.getClass().getSimpleName(), cause.message());
-                    }
-                    return CompletableFuture.completedFuture(Outcome.failure(cause));
-                }
-            }
-            Cause cause = ((Outcome.Failure<T>) outcome).cause();
-            return CompletableFuture.completedFuture(Outcome.failure(cause));
-        });
-        return new AsyncOutcome<>(result);
+        return thenAsync(outcome -> onSuccess(outcome, value ->
+            Objects.requireNonNull(mapper.applyChecked(value), "mapper returned null AsyncOutcome").future));
     }
 
     /**
@@ -789,7 +766,8 @@ public final class AsyncOutcome<T> {
      * Exceptions captured as {@code Failure(Cause.of(throwable))} (NFR10).
      *
      * @param mapper the function returning an {@code AsyncOutcome<U>} (must not be null)
-     * @param executor the executor to run the mapper on (must not be null)
+     * @param executor the executor to run the mapper on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
      * @param <U> the type of the mapped value
      * @return a new {@code AsyncOutcome<U>} with the flattened result, or the original failure
      * @throws NullPointerException if {@code mapper} or {@code executor} is null
@@ -813,29 +791,168 @@ public final class AsyncOutcome<T> {
     public <U> AsyncOutcome<U> flatMapAsync(Outcome.CheckedFunction<? super T, ? extends AsyncOutcome<U>> mapper, Executor executor) {
         Objects.requireNonNull(mapper, "mapper must not be null");
         Objects.requireNonNull(executor, "executor must not be null");
-        if (logger.isTraceEnabled()) {
-            logger.trace("operation=flatMapAsync stage=executor_handoff executor={}",
-                executor.getClass().getSimpleName());
-        }
-        CompletableFuture<Outcome<U>> result = future.thenComposeAsync(outcome -> {
-            if (outcome.isSuccess()) {
-                try {
-                    AsyncOutcome<U> next = mapper.apply(outcome.get());
-                    Objects.requireNonNull(next, "mapper returned null AsyncOutcome");
-                    return next.toCompletableFuture();
-                } catch (Throwable t) {
-                    Cause cause = Cause.of(t);
-                    if (logger.isTraceEnabled()) {
-                        logger.trace("operation=flatMapAsync stage=failure_capture cause_type={} message={}",
-                            t.getClass().getSimpleName(), cause.message());
-                    }
-                    return CompletableFuture.completedFuture(Outcome.failure(cause));
-                }
-            }
-            Cause cause = ((Outcome.Failure<T>) outcome).cause();
-            return CompletableFuture.completedFuture(Outcome.failure(cause));
-        }, executor);
-        return new AsyncOutcome<>(result);
+        return thenAsync(outcome -> onSuccess(outcome, value ->
+            Objects.requireNonNull(mapper.applyChecked(value), "mapper returned null AsyncOutcome").future), executor);
+    }
+
+    /**
+     * Applies {@code mapper} to the cause if this is a {@code Failure}.
+     *
+     * <p>Short-circuits on {@code Success} — the mapper is not invoked. If the mapper throws or
+     * returns null, the new exception replaces the original cause, as in
+     * {@link Outcome#mapCause(Outcome.CheckedFunction)}.
+     *
+     * @param mapper the function to apply to the failure cause (must not be null)
+     * @return a new {@code AsyncOutcome<T>} with the mapped cause, or the original success
+     * @throws NullPointerException if {@code mapper} is null
+     *
+     * <pre>{@code
+     * AsyncOutcome<String> failed = AsyncOutcome.failure(Cause.of("not found"));
+     * AsyncOutcome<String> mapped = failed.mapCause(
+     *     cause -> Cause.of("user: " + cause.message()));
+     * // mapped resolves to Failure(Cause("user: not found"))
+     * }</pre>
+     */
+    public AsyncOutcome<T> mapCause(Outcome.CheckedFunction<? super Cause, ? extends Cause> mapper) {
+        Objects.requireNonNull(mapper, "mapper must not be null");
+        return then(outcome -> outcome.mapCause(mapper));
+    }
+
+    /**
+     * Applies {@code mapper} to the cause on the given {@code executor} if this is a
+     * {@code Failure}.
+     *
+     * <p>Like {@link #mapCause(Outcome.CheckedFunction)}, but the function runs on the specified
+     * executor, not on the thread that completed the previous stage.
+     *
+     * @param mapper the function to apply to the failure cause (must not be null)
+     * @param executor the executor to run the function on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
+     * @return a new {@code AsyncOutcome<T>} with the mapped cause, or the original success
+     * @throws NullPointerException if any argument is null
+     *
+     * <pre>{@code
+     * Executor executor = Executors.newSingleThreadExecutor();
+     *
+     * AsyncOutcome<String> failed = AsyncOutcome.failure(Cause.of("not found"));
+     * AsyncOutcome<String> mapped = failed.mapCause(
+     *     cause -> Cause.of("user: " + cause.message()), executor);
+     * // mapped resolves to Failure(Cause("user: not found"))
+     * }</pre>
+     */
+    public AsyncOutcome<T> mapCause(Outcome.CheckedFunction<? super Cause, ? extends Cause> mapper, Executor executor) {
+        Objects.requireNonNull(mapper, "mapper must not be null");
+        Objects.requireNonNull(executor, "executor must not be null");
+        return then(outcome -> outcome.mapCause(mapper), executor);
+    }
+
+    /**
+     * Applies {@code mapper} (returning {@code Outcome<T>}) to the cause if this is a
+     * {@code Failure}, flattening the result.
+     *
+     * <p>Short-circuits on {@code Success} — the mapper is not invoked. The mapper may return a
+     * {@code Failure} with another cause or a {@code Success}. If it throws or returns null, the
+     * new exception replaces the original cause, as in
+     * {@link Outcome#flatMapCause(Outcome.CheckedFunction)}.
+     *
+     * @param mapper the function returning an {@code Outcome<T>} (must not be null)
+     * @return a new {@code AsyncOutcome<T>} with the mapper's result, or the original success
+     * @throws NullPointerException if {@code mapper} is null
+     *
+     * <pre>{@code
+     * AsyncOutcome<String> failed = AsyncOutcome.failure(Cause.of("not found"));
+     * AsyncOutcome<String> mapped = failed.flatMapCause(
+     *     cause -> Outcome.failure(Cause.of("user: " + cause.message())));
+     * // mapped resolves to Failure(Cause("user: not found"))
+     * }</pre>
+     */
+    public AsyncOutcome<T> flatMapCause(Outcome.CheckedFunction<? super Cause, ? extends Outcome<? extends T>> mapper) {
+        Objects.requireNonNull(mapper, "mapper must not be null");
+        return then(outcome -> outcome.flatMapCause(mapper));
+    }
+
+    /**
+     * Applies {@code mapper} (returning {@code Outcome<T>}) to the cause on the given
+     * {@code executor} if this is a {@code Failure}, flattening the result.
+     *
+     * <p>Like {@link #flatMapCause(Outcome.CheckedFunction)}, but the function runs on the specified
+     * executor, not on the thread that completed the previous stage.
+     *
+     * @param mapper the function returning an {@code Outcome<T>} (must not be null)
+     * @param executor the executor to run the function on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
+     * @return a new {@code AsyncOutcome<T>} with the mapper's result, or the original success
+     * @throws NullPointerException if any argument is null
+     *
+     * <pre>{@code
+     * Executor executor = Executors.newSingleThreadExecutor();
+     *
+     * AsyncOutcome<String> failed = AsyncOutcome.failure(Cause.of("not found"));
+     * AsyncOutcome<String> mapped = failed.flatMapCause(
+     *     cause -> Outcome.failure(Cause.of("user: " + cause.message())), executor);
+     * // mapped resolves to Failure(Cause("user: not found"))
+     * }</pre>
+     */
+    public AsyncOutcome<T> flatMapCause(Outcome.CheckedFunction<? super Cause, ? extends Outcome<? extends T>> mapper, Executor executor) {
+        Objects.requireNonNull(mapper, "mapper must not be null");
+        Objects.requireNonNull(executor, "executor must not be null");
+        return then(outcome -> outcome.flatMapCause(mapper), executor);
+    }
+
+    /**
+     * Keeps the success value if it matches {@code predicate}, otherwise fails with the cause from
+     * {@code causeSupplier}.
+     *
+     * <p>Short-circuits on {@code Failure} — the predicate is not invoked. If the predicate or the
+     * supplier throws, or the supplier returns null, the result is a {@code Failure} with that
+     * exception.
+     *
+     * @param predicate the predicate to test the success value (must not be null)
+     * @param causeSupplier supplies the cause if the predicate returns {@code false} (must not be null)
+     * @return a new {@code AsyncOutcome<T>} with the original result, or the failure of a rejected value
+     * @throws NullPointerException if {@code predicate} or {@code causeSupplier} is null
+     *
+     * <pre>{@code
+     * AsyncOutcome<Integer> ao = AsyncOutcome.success(42);
+     * AsyncOutcome<Integer> rejected = ao.filter(
+     *     n -> n > 100, () -> Cause.of("too small"));
+     * // rejected resolves to Failure(Cause("too small"))
+     * }</pre>
+     */
+    public AsyncOutcome<T> filter(Outcome.CheckedPredicate<? super T> predicate, Supplier<? extends Cause> causeSupplier) {
+        Objects.requireNonNull(predicate, "predicate must not be null");
+        Objects.requireNonNull(causeSupplier, "causeSupplier must not be null");
+        return then(outcome -> outcome.filter(predicate, causeSupplier));
+    }
+
+    /**
+     * Tests the success value on the given {@code executor}, otherwise fails with the cause from
+     * {@code causeSupplier}.
+     *
+     * <p>Like {@link #filter(Outcome.CheckedPredicate, java.util.function.Supplier)}, but the function runs on the specified
+     * executor, not on the thread that completed the previous stage.
+     *
+     * @param predicate the predicate to test the success value (must not be null)
+     * @param causeSupplier supplies the cause if the predicate returns {@code false} (must not be null)
+     * @param executor the executor to run the function on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
+     * @return a new {@code AsyncOutcome<T>} with the original result, or the failure of a rejected value
+     * @throws NullPointerException if any argument is null
+     *
+     * <pre>{@code
+     * Executor executor = Executors.newSingleThreadExecutor();
+     *
+     * AsyncOutcome<Integer> ao = AsyncOutcome.success(42);
+     * AsyncOutcome<Integer> rejected = ao.filter(
+     *     n -> n > 100, () -> Cause.of("too small"), executor);
+     * // rejected resolves to Failure(Cause("too small"))
+     * }</pre>
+     */
+    public AsyncOutcome<T> filter(Outcome.CheckedPredicate<? super T> predicate, Supplier<? extends Cause> causeSupplier, Executor executor) {
+        Objects.requireNonNull(predicate, "predicate must not be null");
+        Objects.requireNonNull(causeSupplier, "causeSupplier must not be null");
+        Objects.requireNonNull(executor, "executor must not be null");
+        return then(outcome -> outcome.filter(predicate, causeSupplier), executor);
     }
 
     /**
@@ -844,6 +961,13 @@ public final class AsyncOutcome<T> {
      *
      * <p>The original computation is <em>not</em> cancelled (FR25) — only the returned copy
      * times out. If the computation completes before the deadline, the result is preserved.
+     *
+     * <p>The timeout completes the returned {@code AsyncOutcome} on the JDK's shared
+     * delay-scheduler thread, so later operations without an executor may run on that thread. Give
+     * them an executor if they take long or block.
+     *
+     * <p>Any non-negative duration is accepted. One too long for a {@code long} of nanoseconds
+     * (about 292 years) is treated as that maximum.
      *
      * @param duration the maximum time to wait (must not be null or negative)
      * @param timeoutCause the cause to use if the timeout expires (must not be null)
@@ -875,9 +999,8 @@ public final class AsyncOutcome<T> {
             throw new IllegalArgumentException("duration must not be negative");
         }
         Objects.requireNonNull(timeoutCause, "timeoutCause must not be null");
-        CompletableFuture<Outcome<T>> timedCopy = future.copy()
-            .completeOnTimeout(Outcome.failure(timeoutCause), duration.toMillis(), TimeUnit.MILLISECONDS);
-        return new AsyncOutcome<>(timedCopy);
+        return new AsyncOutcome<>(future.copy()
+            .completeOnTimeout(Outcome.failure(timeoutCause), toNanosClamped(duration), TimeUnit.NANOSECONDS));
     }
 
     // --- Side effects ---
@@ -912,18 +1035,7 @@ public final class AsyncOutcome<T> {
      */
     public AsyncOutcome<T> peek(Outcome.CheckedConsumer<? super T> action) {
         Objects.requireNonNull(action, "action must not be null");
-        return new AsyncOutcome<>(future.thenApply(outcome -> {
-            try {
-                return outcome.peek(action);
-            } catch (Throwable t) {
-                Cause cause = Cause.of(t);
-                if (logger.isTraceEnabled()) {
-                    logger.trace("operation=peek stage=failure_capture cause_type={} message={}",
-                        t.getClass().getSimpleName(), cause.message());
-                }
-                return Outcome.failure(cause);
-            }
-        }));
+        return then(outcome -> outcome.peek(action));
     }
 
     /**
@@ -934,7 +1046,8 @@ public final class AsyncOutcome<T> {
      * resolved {@code Outcome} is preserved unless the action throws.
      *
      * @param action the action to execute on the success value (must not be null)
-     * @param executor the executor to run the action on (must not be null)
+     * @param executor the executor to run the action on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
      * @return a new {@code AsyncOutcome<T>} preserving the original result (unless action throws)
      * @throws NullPointerException if {@code action} or {@code executor} is null
      *
@@ -947,7 +1060,7 @@ public final class AsyncOutcome<T> {
      *     value -> System.out.println("Got: " + value), executor);
      * // peeked resolves to Success("hello")
      *
-     * // Failure path — action not invoked, executor not used
+     * // Failure path — action not invoked
      * AsyncOutcome<String> failed = AsyncOutcome.failure(Cause.of("error"));
      * AsyncOutcome<String> result = failed.peek(
      *     value -> System.out.println("Got: " + value), executor);
@@ -957,30 +1070,15 @@ public final class AsyncOutcome<T> {
     public AsyncOutcome<T> peek(Outcome.CheckedConsumer<? super T> action, Executor executor) {
         Objects.requireNonNull(action, "action must not be null");
         Objects.requireNonNull(executor, "executor must not be null");
-        if (logger.isTraceEnabled()) {
-            logger.trace("operation=peek stage=executor_handoff executor={}",
-                executor.getClass().getSimpleName());
-        }
-        return new AsyncOutcome<>(future.thenApplyAsync(outcome -> {
-            try {
-                return outcome.peek(action);
-            } catch (Throwable t) {
-                Cause cause = Cause.of(t);
-                if (logger.isTraceEnabled()) {
-                    logger.trace("operation=peek stage=failure_capture cause_type={} message={}",
-                        t.getClass().getSimpleName(), cause.message());
-                }
-                return Outcome.failure(cause);
-            }
-        }, executor));
+        return then(outcome -> outcome.peek(action), executor);
     }
 
     /**
      * Executes {@code action} with the failure cause if this is a {@code Failure}.
      *
      * <p>Short-circuits on {@code Success} — the action is not invoked. The resolved
-     * {@code Outcome} is preserved unless the action throws, in which case the result is
-     * {@code Failure(Cause.of(throwable))}.
+     * {@code Outcome} is preserved unless the action throws. If it throws on a {@code Failure}, the
+     * original cause is kept: {@code Failure(Cause.all(originalCause, Cause.of(throwable)))}.
      *
      * <p>This is intended for side effects such as error logging or alerting.
      *
@@ -1004,18 +1102,7 @@ public final class AsyncOutcome<T> {
      */
     public AsyncOutcome<T> peekCause(Outcome.CheckedConsumer<? super Cause> action) {
         Objects.requireNonNull(action, "action must not be null");
-        return new AsyncOutcome<>(future.thenApply(outcome -> {
-            try {
-                return outcome.peekCause(action);
-            } catch (Throwable t) {
-                Cause cause = Cause.of(t);
-                if (logger.isTraceEnabled()) {
-                    logger.trace("operation=peekCause stage=failure_capture cause_type={} message={}",
-                        t.getClass().getSimpleName(), cause.message());
-                }
-                return Outcome.failure(cause);
-            }
-        }));
+        return then(observing(outcome -> outcome.peekCause(action)));
     }
 
     /**
@@ -1023,10 +1110,12 @@ public final class AsyncOutcome<T> {
      * {@code Failure}.
      *
      * <p>The action runs on the specified executor. Short-circuits on {@code Success}. The
-     * resolved {@code Outcome} is preserved unless the action throws.
+     * resolved {@code Outcome} is preserved unless the action throws. If it throws on a
+     * {@code Failure}, the original cause is kept, followed by {@code Cause.of(throwable)}.
      *
      * @param action the action to execute on the failure cause (must not be null)
-     * @param executor the executor to run the action on (must not be null)
+     * @param executor the executor to run the action on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
      * @return a new {@code AsyncOutcome<T>} preserving the original result (unless action throws)
      * @throws NullPointerException if {@code action} or {@code executor} is null
      *
@@ -1049,22 +1138,7 @@ public final class AsyncOutcome<T> {
     public AsyncOutcome<T> peekCause(Outcome.CheckedConsumer<? super Cause> action, Executor executor) {
         Objects.requireNonNull(action, "action must not be null");
         Objects.requireNonNull(executor, "executor must not be null");
-        if (logger.isTraceEnabled()) {
-            logger.trace("operation=peekCause stage=executor_handoff executor={}",
-                executor.getClass().getSimpleName());
-        }
-        return new AsyncOutcome<>(future.thenApplyAsync(outcome -> {
-            try {
-                return outcome.peekCause(action);
-            } catch (Throwable t) {
-                Cause cause = Cause.of(t);
-                if (logger.isTraceEnabled()) {
-                    logger.trace("operation=peekCause stage=failure_capture cause_type={} message={}",
-                        t.getClass().getSimpleName(), cause.message());
-                }
-                return Outcome.failure(cause);
-            }
-        }, executor));
+        return then(observing(outcome -> outcome.peekCause(action)), executor);
     }
 
     /**
@@ -1072,8 +1146,9 @@ public final class AsyncOutcome<T> {
      * on {@code Failure}.
      *
      * <p>Exactly one of the two actions is invoked, depending on the outcome state. The resolved
-     * {@code Outcome} is preserved unless the action throws, in which case the result is
-     * {@code Failure(Cause.of(throwable))}.
+     * {@code Outcome} is preserved unless the action throws. A throwing {@code successAction} gives
+     * {@code Failure(Cause.of(throwable))}; a throwing {@code failureAction} keeps the original cause:
+     * {@code Failure(Cause.all(originalCause, Cause.of(throwable)))}.
      *
      * <p>This is a convenience for combined {@link #peek}/{@link #peekCause} when you want to
      * handle both branches in one call.
@@ -1103,29 +1178,20 @@ public final class AsyncOutcome<T> {
                                Outcome.CheckedConsumer<? super Cause> failureAction) {
         Objects.requireNonNull(successAction, "successAction must not be null");
         Objects.requireNonNull(failureAction, "failureAction must not be null");
-        return new AsyncOutcome<>(future.thenApply(outcome -> {
-            try {
-                return outcome.tap(successAction, failureAction);
-            } catch (Throwable t) {
-                Cause cause = Cause.of(t);
-                if (logger.isTraceEnabled()) {
-                    logger.trace("operation=tap stage=failure_capture cause_type={} message={}",
-                        t.getClass().getSimpleName(), cause.message());
-                }
-                return Outcome.failure(cause);
-            }
-        }));
+        return then(observing(outcome -> outcome.tap(successAction, failureAction)));
     }
 
     /**
      * Executes the matching action on the given {@code executor}.
      *
      * <p>The selected action runs on the specified executor. The resolved {@code Outcome} is
-     * preserved unless the action throws.
+     * preserved unless the action throws. If it throws on a
+     * {@code Failure}, the original cause is kept, followed by {@code Cause.of(throwable)}.
      *
      * @param successAction the action to execute on the success value (must not be null)
      * @param failureAction the action to execute on the failure cause (must not be null)
-     * @param executor the executor to run the action on (must not be null)
+     * @param executor the executor to run the action on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
      * @return a new {@code AsyncOutcome<T>} preserving the original result (unless action throws)
      * @throws NullPointerException if any argument is null
      *
@@ -1155,22 +1221,7 @@ public final class AsyncOutcome<T> {
         Objects.requireNonNull(successAction, "successAction must not be null");
         Objects.requireNonNull(failureAction, "failureAction must not be null");
         Objects.requireNonNull(executor, "executor must not be null");
-        if (logger.isTraceEnabled()) {
-            logger.trace("operation=tap stage=executor_handoff executor={}",
-                executor.getClass().getSimpleName());
-        }
-        return new AsyncOutcome<>(future.thenApplyAsync(outcome -> {
-            try {
-                return outcome.tap(successAction, failureAction);
-            } catch (Throwable t) {
-                Cause cause = Cause.of(t);
-                if (logger.isTraceEnabled()) {
-                    logger.trace("operation=tap stage=failure_capture cause_type={} message={}",
-                        t.getClass().getSimpleName(), cause.message());
-                }
-                return Outcome.failure(cause);
-            }
-        }, executor));
+        return then(observing(outcome -> outcome.tap(successAction, failureAction)), executor);
     }
 
     // --- Recovery ---
@@ -1182,7 +1233,8 @@ public final class AsyncOutcome<T> {
      * <p>Short-circuits on {@code Success} — the mapper is not invoked. The mapper returns a
      * plain value {@code T}, which is automatically wrapped in {@code Success}. If you need to
      * control whether the recovery produces a {@code Success} or {@code Failure}, use
-     * {@link #recoverWith} instead. Exceptions are captured as {@code Failure(Cause.of(throwable))}.
+     * {@link #recoverWith} or
+     * {@link #recoverWithAsync} instead. Exceptions are captured as {@code Failure(Cause.of(throwable))}.
      *
      * @param mapper the function to apply to the failure cause, returning a recovery value (must not be null)
      * @return a new {@code AsyncOutcome<T>} with the recovery value as {@code Success}, or the original success
@@ -1209,30 +1261,7 @@ public final class AsyncOutcome<T> {
      */
     public AsyncOutcome<T> recover(Outcome.CheckedFunction<? super Cause, ? extends T> mapper) {
         Objects.requireNonNull(mapper, "mapper must not be null");
-        return new AsyncOutcome<>(future.thenApply(outcome -> {
-            if (outcome.isFailure()) {
-                Cause originalCause = ((Outcome.Failure<T>) outcome).cause();
-                Outcome<T> result;
-                try {
-                    result = outcome.recover(mapper);
-                } catch (Throwable t) {
-                    Cause cause = Cause.of(t);
-                    if (logger.isTraceEnabled()) {
-                        logger.trace("operation=recover stage=failure_capture cause_type={} message={}",
-                            t.getClass().getSimpleName(), cause.message());
-                        logger.trace("operation=recover stage=recovery_attempt cause_type={} recovered=false",
-                            originalCause.getClass().getSimpleName());
-                    }
-                    return Outcome.failure(cause);
-                }
-                if (logger.isTraceEnabled()) {
-                    logger.trace("operation=recover stage=recovery_attempt cause_type={} recovered={}",
-                        originalCause.getClass().getSimpleName(), result.isSuccess());
-                }
-                return result;
-            }
-            return outcome;
-        }));
+        return then(outcome -> outcome.recover(mapper));
     }
 
     /**
@@ -1243,7 +1272,8 @@ public final class AsyncOutcome<T> {
      * Exceptions captured as {@code Failure(Cause.of(throwable))}.
      *
      * @param mapper the function to apply to the failure cause (must not be null)
-     * @param executor the executor to run the mapper on (must not be null)
+     * @param executor the executor to run the mapper on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
      * @return a new {@code AsyncOutcome<T>} with the recovery value as {@code Success}, or the original success
      * @throws NullPointerException if {@code mapper} or {@code executor} is null
      *
@@ -1264,34 +1294,119 @@ public final class AsyncOutcome<T> {
     public AsyncOutcome<T> recover(Outcome.CheckedFunction<? super Cause, ? extends T> mapper, Executor executor) {
         Objects.requireNonNull(mapper, "mapper must not be null");
         Objects.requireNonNull(executor, "executor must not be null");
-        if (logger.isTraceEnabled()) {
-            logger.trace("operation=recover stage=executor_handoff executor={}",
-                executor.getClass().getSimpleName());
-        }
-        return new AsyncOutcome<>(future.thenApplyAsync(outcome -> {
-            if (outcome.isFailure()) {
-                Cause originalCause = ((Outcome.Failure<T>) outcome).cause();
-                Outcome<T> result;
-                try {
-                    result = outcome.recover(mapper);
-                } catch (Throwable t) {
-                    Cause cause = Cause.of(t);
-                    if (logger.isTraceEnabled()) {
-                        logger.trace("operation=recover stage=failure_capture cause_type={} message={}",
-                            t.getClass().getSimpleName(), cause.message());
-                        logger.trace("operation=recover stage=recovery_attempt cause_type={} recovered=false",
-                            originalCause.getClass().getSimpleName());
-                    }
-                    return Outcome.failure(cause);
-                }
-                if (logger.isTraceEnabled()) {
-                    logger.trace("operation=recover stage=recovery_attempt cause_type={} recovered={}",
-                        originalCause.getClass().getSimpleName(), result.isSuccess());
-                }
-                return result;
-            }
-            return outcome;
-        }, executor));
+        return then(outcome -> outcome.recover(mapper), executor);
+    }
+
+    /**
+     * Applies {@code mapper} (returning a raw {@code CompletableFuture<T>}) to the failure cause if
+     * this is a {@code Failure}, wrapping the result to preserve the CF invariant.
+     *
+     * <p>Short-circuits on {@code Success} — the mapper is not invoked. The returned future is
+     * wrapped via {@link #of(CompletableFuture)}: its exceptional completion or cancellation is a
+     * {@code Failure} and replaces the original cause, as does an exception from the mapper or a
+     * null future.
+     *
+     * <p>The counterpart of {@link #mapAsync} for recovery. If the mapper returns an
+     * {@code AsyncOutcome<T>}, use {@link #recoverWithAsync} instead.
+     *
+     * @param mapper the function returning a {@code CompletableFuture<T>} (must not be null)
+     * @return a new {@code AsyncOutcome<T>} with the recovery value, or the original success
+     * @throws NullPointerException if {@code mapper} is null
+     *
+     * <pre>{@code
+     * AsyncOutcome<String> failed = AsyncOutcome.failure(Cause.of("primary failed"));
+     * AsyncOutcome<String> recovered = failed.recoverAsync(
+     *     cause -> CompletableFuture.completedFuture("fallback"));
+     * // recovered resolves to Success("fallback")
+     * }</pre>
+     */
+    public AsyncOutcome<T> recoverAsync(Outcome.CheckedFunction<? super Cause, ? extends CompletableFuture<T>> mapper) {
+        Objects.requireNonNull(mapper, "mapper must not be null");
+        return thenAsync(outcome -> onFailure(outcome, cause ->
+            of(Objects.requireNonNull(mapper.applyChecked(cause), "mapper returned null CompletableFuture")).future));
+    }
+
+    /**
+     * Applies {@code mapper} (returning a raw {@code CompletableFuture<T>}) to the failure cause on
+     * the given {@code executor} if this is a {@code Failure}.
+     *
+     * <p>Like {@link #recoverAsync(Outcome.CheckedFunction)}, but the function runs on the specified
+     * executor, not on the thread that completed the previous stage.
+     *
+     * @param mapper the function returning a {@code CompletableFuture<T>} (must not be null)
+     * @param executor the executor to run the function on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
+     * @return a new {@code AsyncOutcome<T>} with the recovery value, or the original success
+     * @throws NullPointerException if any argument is null
+     *
+     * <pre>{@code
+     * Executor executor = Executors.newSingleThreadExecutor();
+     *
+     * AsyncOutcome<String> failed = AsyncOutcome.failure(Cause.of("primary failed"));
+     * AsyncOutcome<String> recovered = failed.recoverAsync(
+     *     cause -> CompletableFuture.completedFuture("fallback"), executor);
+     * // recovered resolves to Success("fallback")
+     * }</pre>
+     */
+    public AsyncOutcome<T> recoverAsync(Outcome.CheckedFunction<? super Cause, ? extends CompletableFuture<T>> mapper, Executor executor) {
+        Objects.requireNonNull(mapper, "mapper must not be null");
+        Objects.requireNonNull(executor, "executor must not be null");
+        return thenAsync(outcome -> onFailure(outcome, cause ->
+            of(Objects.requireNonNull(mapper.applyChecked(cause), "mapper returned null CompletableFuture")).future), executor);
+    }
+
+    /**
+     * Applies {@code mapper} (returning {@code Outcome<T>}) to the failure cause if this is a
+     * {@code Failure}, flattening the result.
+     *
+     * <p>Short-circuits on {@code Success} — the mapper is not invoked. The mapper decides whether the
+     * recovery succeeds. If it throws or returns null, the new exception replaces the original
+     * cause, as in {@link Outcome#recoverWith(Outcome.CheckedFunction)}.
+     *
+     * <p>If the mapper returns an {@code AsyncOutcome<T>}, use {@link #recoverWithAsync} instead.
+     *
+     * @param mapper the function returning an {@code Outcome<T>} for recovery (must not be null)
+     * @return a new {@code AsyncOutcome<T>} with the mapper's result, or the original success
+     * @throws NullPointerException if {@code mapper} is null
+     *
+     * <pre>{@code
+     * AsyncOutcome<String> failed = AsyncOutcome.failure(Cause.of("not found"));
+     * AsyncOutcome<String> recovered = failed.recoverWith(
+     *     cause -> cause.message().equals("not found") ? Outcome.success("default") : Outcome.failure(cause));
+     * // recovered resolves to Success("default")
+     * }</pre>
+     */
+    public AsyncOutcome<T> recoverWith(Outcome.CheckedFunction<? super Cause, ? extends Outcome<? extends T>> mapper) {
+        Objects.requireNonNull(mapper, "mapper must not be null");
+        return then(outcome -> outcome.recoverWith(mapper));
+    }
+
+    /**
+     * Applies {@code mapper} (returning {@code Outcome<T>}) to the failure cause on the given
+     * {@code executor} if this is a {@code Failure}, flattening the result.
+     *
+     * <p>Like {@link #recoverWith(Outcome.CheckedFunction)}, but the function runs on the specified
+     * executor, not on the thread that completed the previous stage.
+     *
+     * @param mapper the function returning an {@code Outcome<T>} for recovery (must not be null)
+     * @param executor the executor to run the function on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
+     * @return a new {@code AsyncOutcome<T>} with the mapper's result, or the original success
+     * @throws NullPointerException if any argument is null
+     *
+     * <pre>{@code
+     * Executor executor = Executors.newSingleThreadExecutor();
+     *
+     * AsyncOutcome<String> failed = AsyncOutcome.failure(Cause.of("not found"));
+     * AsyncOutcome<String> recovered = failed.recoverWith(
+     *     cause -> cause.message().equals("not found") ? Outcome.success("default") : Outcome.failure(cause), executor);
+     * // recovered resolves to Success("default")
+     * }</pre>
+     */
+    public AsyncOutcome<T> recoverWith(Outcome.CheckedFunction<? super Cause, ? extends Outcome<? extends T>> mapper, Executor executor) {
+        Objects.requireNonNull(mapper, "mapper must not be null");
+        Objects.requireNonNull(executor, "executor must not be null");
+        return then(outcome -> outcome.recoverWith(mapper), executor);
     }
 
     /**
@@ -1303,6 +1418,9 @@ public final class AsyncOutcome<T> {
      * {@code Success} or {@code Failure}. This is useful for conditional recovery or async
      * fallback operations. Exceptions are captured as {@code Failure(Cause.of(throwable))}.
      *
+     * <p>If the mapper returns a synchronous {@code Outcome<T>}, use {@link #recoverWith} instead;
+     * if it returns a raw {@code CompletableFuture<T>}, use {@link #recoverAsync}.
+     *
      * @param mapper the function returning an {@code AsyncOutcome<T>} for recovery (must not be null)
      * @return a new {@code AsyncOutcome<T>} with the recovery result, or the original success
      * @throws NullPointerException if {@code mapper} is null
@@ -1310,19 +1428,19 @@ public final class AsyncOutcome<T> {
      * <pre>{@code
      * // Failure path — async recovery
      * AsyncOutcome<String> failed = AsyncOutcome.failure(Cause.of("primary failed"));
-     * AsyncOutcome<String> recovered = failed.recoverWith(
+     * AsyncOutcome<String> recovered = failed.recoverWithAsync(
      *     cause -> AsyncOutcome.success("fallback value"));
      * // recovered resolves to Success("fallback value")
      *
      * // Success path — mapper not invoked
      * AsyncOutcome<String> ao = AsyncOutcome.success("hello");
-     * AsyncOutcome<String> result = ao.recoverWith(
+     * AsyncOutcome<String> result = ao.recoverWithAsync(
      *     cause -> AsyncOutcome.success("fallback"));
      * // result resolves to Success("hello")
      *
      * // Conditional recovery — mapper can return Failure
      * AsyncOutcome<String> failed2 = AsyncOutcome.failure(Cause.of("fatal"));
-     * AsyncOutcome<String> conditional = failed2.recoverWith(cause -> {
+     * AsyncOutcome<String> conditional = failed2.recoverWithAsync(cause -> {
      *     if (cause.message().contains("fatal")) {
      *         return AsyncOutcome.failure(cause); // not recoverable
      *     }
@@ -1331,33 +1449,10 @@ public final class AsyncOutcome<T> {
      * // conditional resolves to Failure(Cause("fatal"))
      * }</pre>
      */
-    public AsyncOutcome<T> recoverWith(Outcome.CheckedFunction<? super Cause, ? extends AsyncOutcome<T>> mapper) {
+    public AsyncOutcome<T> recoverWithAsync(Outcome.CheckedFunction<? super Cause, ? extends AsyncOutcome<T>> mapper) {
         Objects.requireNonNull(mapper, "mapper must not be null");
-        CompletableFuture<Outcome<T>> result = future.thenCompose(outcome -> {
-            if (outcome.isFailure()) {
-                Cause originalCause = ((Outcome.Failure<T>) outcome).cause();
-                try {
-                    AsyncOutcome<T> recovery = mapper.apply(originalCause);
-                    Objects.requireNonNull(recovery, "mapper returned null AsyncOutcome");
-                    if (logger.isTraceEnabled()) {
-                        logger.trace("operation=recoverWith stage=recovery_attempt cause_type={} recovered=true",
-                            originalCause.getClass().getSimpleName());
-                    }
-                    return recovery.toCompletableFuture();
-                } catch (Throwable t) {
-                    Cause cause = Cause.of(t);
-                    if (logger.isTraceEnabled()) {
-                        logger.trace("operation=recoverWith stage=failure_capture cause_type={} message={}",
-                            t.getClass().getSimpleName(), cause.message());
-                        logger.trace("operation=recoverWith stage=recovery_attempt cause_type={} recovered=false",
-                            originalCause.getClass().getSimpleName());
-                    }
-                    return CompletableFuture.completedFuture(Outcome.failure(cause));
-                }
-            }
-            return CompletableFuture.completedFuture(outcome);
-        });
-        return new AsyncOutcome<>(result);
+        return thenAsync(outcome -> onFailure(outcome, cause ->
+            Objects.requireNonNull(mapper.applyChecked(cause), "mapper returned null AsyncOutcome").future));
     }
 
     /**
@@ -1368,7 +1463,8 @@ public final class AsyncOutcome<T> {
      * Exceptions captured as {@code Failure(Cause.of(throwable))}.
      *
      * @param mapper the function returning an {@code AsyncOutcome<T>} for recovery (must not be null)
-     * @param executor the executor to run the mapper on (must not be null)
+     * @param executor the executor to run the mapper on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
      * @return a new {@code AsyncOutcome<T>} with the recovery result, or the original success
      * @throws NullPointerException if {@code mapper} or {@code executor} is null
      *
@@ -1377,49 +1473,22 @@ public final class AsyncOutcome<T> {
      *
      * // Failure path — async recovery on executor
      * AsyncOutcome<String> failed = AsyncOutcome.failure(Cause.of("primary failed"));
-     * AsyncOutcome<String> recovered = failed.recoverWith(
+     * AsyncOutcome<String> recovered = failed.recoverWithAsync(
      *     cause -> AsyncOutcome.success("fallback value"), executor);
      * // recovered resolves to Success("fallback value")
      *
      * // Success path — mapper not invoked
      * AsyncOutcome<String> ao = AsyncOutcome.success("hello");
-     * AsyncOutcome<String> result = ao.recoverWith(
+     * AsyncOutcome<String> result = ao.recoverWithAsync(
      *     cause -> AsyncOutcome.success("fallback"), executor);
      * // result resolves to Success("hello")
      * }</pre>
      */
-    public AsyncOutcome<T> recoverWith(Outcome.CheckedFunction<? super Cause, ? extends AsyncOutcome<T>> mapper, Executor executor) {
+    public AsyncOutcome<T> recoverWithAsync(Outcome.CheckedFunction<? super Cause, ? extends AsyncOutcome<T>> mapper, Executor executor) {
         Objects.requireNonNull(mapper, "mapper must not be null");
         Objects.requireNonNull(executor, "executor must not be null");
-        if (logger.isTraceEnabled()) {
-            logger.trace("operation=recoverWith stage=executor_handoff executor={}",
-                executor.getClass().getSimpleName());
-        }
-        CompletableFuture<Outcome<T>> result = future.thenComposeAsync(outcome -> {
-            if (outcome.isFailure()) {
-                Cause originalCause = ((Outcome.Failure<T>) outcome).cause();
-                try {
-                    AsyncOutcome<T> recovery = mapper.apply(originalCause);
-                    Objects.requireNonNull(recovery, "mapper returned null AsyncOutcome");
-                    if (logger.isTraceEnabled()) {
-                        logger.trace("operation=recoverWith stage=recovery_attempt cause_type={} recovered=true",
-                            originalCause.getClass().getSimpleName());
-                    }
-                    return recovery.toCompletableFuture();
-                } catch (Throwable t) {
-                    Cause cause = Cause.of(t);
-                    if (logger.isTraceEnabled()) {
-                        logger.trace("operation=recoverWith stage=failure_capture cause_type={} message={}",
-                            t.getClass().getSimpleName(), cause.message());
-                        logger.trace("operation=recoverWith stage=recovery_attempt cause_type={} recovered=false",
-                            originalCause.getClass().getSimpleName());
-                    }
-                    return CompletableFuture.completedFuture(Outcome.failure(cause));
-                }
-            }
-            return CompletableFuture.completedFuture(outcome);
-        }, executor);
-        return new AsyncOutcome<>(result);
+        return thenAsync(outcome -> onFailure(outcome, cause ->
+            Objects.requireNonNull(mapper.applyChecked(cause), "mapper returned null AsyncOutcome").future), executor);
     }
 
     /**
@@ -1427,7 +1496,7 @@ public final class AsyncOutcome<T> {
      * {@code Failure}.
      *
      * <p>Short-circuits on {@code Success} — the supplier is not invoked. Unlike
-     * {@link #recoverWith}, the supplier does not receive the failure cause — use this when the
+     * {@link #recoverWithAsync}, the supplier does not receive the failure cause — use this when the
      * fallback does not depend on the error. Exceptions from the supplier are captured as
      * {@code Failure(Cause.of(throwable))}.
      *
@@ -1457,24 +1526,8 @@ public final class AsyncOutcome<T> {
      */
     public AsyncOutcome<T> orElse(Outcome.CheckedSupplier<? extends AsyncOutcome<T>> supplier) {
         Objects.requireNonNull(supplier, "supplier must not be null");
-        CompletableFuture<Outcome<T>> result = future.thenCompose(outcome -> {
-            if (outcome.isFailure()) {
-                try {
-                    AsyncOutcome<T> fallback = supplier.get();
-                    Objects.requireNonNull(fallback, "supplier returned null AsyncOutcome");
-                    return fallback.toCompletableFuture();
-                } catch (Throwable t) {
-                    Cause cause = Cause.of(t);
-                    if (logger.isTraceEnabled()) {
-                        logger.trace("operation=orElse stage=failure_capture cause_type={} message={}",
-                            t.getClass().getSimpleName(), cause.message());
-                    }
-                    return CompletableFuture.completedFuture(Outcome.failure(cause));
-                }
-            }
-            return CompletableFuture.completedFuture(outcome);
-        });
-        return new AsyncOutcome<>(result);
+        return thenAsync(outcome -> onFailure(outcome, cause ->
+            Objects.requireNonNull(supplier.getChecked(), "supplier returned null AsyncOutcome").future));
     }
 
     /**
@@ -1485,7 +1538,8 @@ public final class AsyncOutcome<T> {
      * Exceptions from the supplier are captured as {@code Failure(Cause.of(throwable))}.
      *
      * @param supplier the supplier producing a fallback {@code AsyncOutcome} (must not be null)
-     * @param executor the executor to run the supplier on (must not be null)
+     * @param executor the executor to run the supplier on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
      * @return a new {@code AsyncOutcome<T>} with the fallback result, or the original success
      * @throws NullPointerException if {@code supplier} or {@code executor} is null
      *
@@ -1508,28 +1562,35 @@ public final class AsyncOutcome<T> {
     public AsyncOutcome<T> orElse(Outcome.CheckedSupplier<? extends AsyncOutcome<T>> supplier, Executor executor) {
         Objects.requireNonNull(supplier, "supplier must not be null");
         Objects.requireNonNull(executor, "executor must not be null");
-        if (logger.isTraceEnabled()) {
-            logger.trace("operation=orElse stage=executor_handoff executor={}",
-                executor.getClass().getSimpleName());
-        }
-        CompletableFuture<Outcome<T>> result = future.thenComposeAsync(outcome -> {
-            if (outcome.isFailure()) {
-                try {
-                    AsyncOutcome<T> fallback = supplier.get();
-                    Objects.requireNonNull(fallback, "supplier returned null AsyncOutcome");
-                    return fallback.toCompletableFuture();
-                } catch (Throwable t) {
-                    Cause cause = Cause.of(t);
-                    if (logger.isTraceEnabled()) {
-                        logger.trace("operation=orElse stage=failure_capture cause_type={} message={}",
-                            t.getClass().getSimpleName(), cause.message());
-                    }
-                    return CompletableFuture.completedFuture(Outcome.failure(cause));
-                }
-            }
-            return CompletableFuture.completedFuture(outcome);
-        }, executor);
-        return new AsyncOutcome<>(result);
+        return thenAsync(outcome -> onFailure(outcome, cause ->
+            Objects.requireNonNull(supplier.getChecked(), "supplier returned null AsyncOutcome").future), executor);
+    }
+
+    /**
+     * Returns the result of {@code other} if this is a {@code Failure}.
+     *
+     * <p>{@code other} is used only on {@code Failure}, but being an {@code AsyncOutcome} it is
+     * already running. Use {@link #orElse(Outcome.CheckedSupplier)} to start the fallback only when
+     * it is needed.
+     *
+     * @param other the fallback {@code AsyncOutcome} (must not be null)
+     * @return a new {@code AsyncOutcome<T>} with the result of {@code other}, or the original success
+     * @throws NullPointerException if {@code other} is null
+     *
+     * <pre>{@code
+     * AsyncOutcome<String> cached = AsyncOutcome.success("cached");
+     *
+     * AsyncOutcome<String> failed = AsyncOutcome.failure(Cause.of("primary failed"));
+     * AsyncOutcome<String> result = failed.orElse(cached);
+     * // result resolves to Success("cached")
+     *
+     * AsyncOutcome<String> same = AsyncOutcome.success("hello").orElse(cached);
+     * // same resolves to Success("hello")
+     * }</pre>
+     */
+    public AsyncOutcome<T> orElse(AsyncOutcome<T> other) {
+        Objects.requireNonNull(other, "other must not be null");
+        return thenAsync(outcome -> onFailure(outcome, cause -> other.future));
     }
 
     // --- Terminal operations ---
@@ -1572,22 +1633,7 @@ public final class AsyncOutcome<T> {
             Outcome.CheckedFunction<? super T, ? extends R> successMapper) {
         Objects.requireNonNull(failureMapper, "failureMapper must not be null");
         Objects.requireNonNull(successMapper, "successMapper must not be null");
-        return new AsyncOutcome<>(future.thenApply(outcome -> {
-            if (logger.isTraceEnabled()) {
-                logger.trace("operation=fold stage=chain_complete outcome={}",
-                    outcome.isSuccess() ? "success" : "failure");
-            }
-            try {
-                return outcome.fold(failureMapper, successMapper);
-            } catch (Throwable t) {
-                Cause cause = Cause.of(t);
-                if (logger.isTraceEnabled()) {
-                    logger.trace("operation=fold stage=failure_capture cause_type={} message={}",
-                        t.getClass().getSimpleName(), cause.message());
-                }
-                return Outcome.failure(cause);
-            }
-        }));
+        return then(outcome -> Outcome.success(outcome.<R>fold(failureMapper, successMapper)));
     }
 
     /**
@@ -1598,7 +1644,8 @@ public final class AsyncOutcome<T> {
      *
      * @param failureMapper the function to apply on {@code Failure} (must not be null)
      * @param successMapper the function to apply on {@code Success} (must not be null)
-     * @param executor the executor to run the mapper on (must not be null)
+     * @param executor the executor to run the mapper on (must not be null);
+     *        a rejected task gives {@code Failure(Cause.of(rejection))}
      * @param <R> the common result type
      * @return a new {@code AsyncOutcome<R>} containing the mapped result
      * @throws NullPointerException if any argument is null
@@ -1630,35 +1677,34 @@ public final class AsyncOutcome<T> {
         Objects.requireNonNull(failureMapper, "failureMapper must not be null");
         Objects.requireNonNull(successMapper, "successMapper must not be null");
         Objects.requireNonNull(executor, "executor must not be null");
-        if (logger.isTraceEnabled()) {
-            logger.trace("operation=fold stage=executor_handoff executor={}",
-                executor.getClass().getSimpleName());
-        }
-        return new AsyncOutcome<>(future.thenApplyAsync(outcome -> {
-            if (logger.isTraceEnabled()) {
-                logger.trace("operation=fold stage=chain_complete outcome={}",
-                    outcome.isSuccess() ? "success" : "failure");
-            }
-            try {
-                return outcome.fold(failureMapper, successMapper);
-            } catch (Throwable t) {
-                Cause cause = Cause.of(t);
-                if (logger.isTraceEnabled()) {
-                    logger.trace("operation=fold stage=failure_capture cause_type={} message={}",
-                        t.getClass().getSimpleName(), cause.message());
-                }
-                return Outcome.failure(cause);
-            }
-        }, executor));
+        return then(outcome -> Outcome.success(outcome.<R>fold(failureMapper, successMapper)), executor);
+    }
+
+    /**
+     * Returns {@code true} if the result is known, without blocking.
+     *
+     * <p>Once it returns {@code true}, {@link #join()} returns immediately. A {@code Failure} is a
+     * result too.
+     *
+     * @return {@code true} if this {@code AsyncOutcome} has resolved to a success or a failure
+     *
+     * <pre>{@code
+     * AsyncOutcome.Promise<String> promise = AsyncOutcome.promise();
+     * boolean before = promise.outcome().isDone(); // false
+     * promise.succeed("hello");
+     * boolean after = promise.outcome().isDone(); // true
+     * }</pre>
+     */
+    public boolean isDone() {
+        return future.isDone();
     }
 
     /**
      * Blocks until completion and returns the resolved {@code Outcome<T>}.
      *
-     * <p>Never throws for user-code errors, never returns null. Uses {@code future.join()} —
-     * safe because the CF invariant guarantees the internal future never completes exceptionally
-     * for user-code errors. A {@code CompletionException} from a truly unexpected infrastructure
-     * failure is intentionally propagated.
+     * <p>Never throws and never returns null, also when a source future was cancelled or failed or
+     * an executor rejected the task: all of these are a {@code Failure}. It waits without a limit
+     * for a computation that never completes; use {@link #join(java.time.Duration)} to bound it.
      *
      * @return the resolved {@code Outcome<T>} — either {@code Success} or {@code Failure}
      *
@@ -1675,30 +1721,26 @@ public final class AsyncOutcome<T> {
      * }</pre>
      */
     public Outcome<T> join() {
-        Outcome<T> result = future.join();
-        if (logger.isTraceEnabled()) {
-            logger.trace("operation=join stage=chain_complete outcome={}",
-                result.isSuccess() ? "success" : "failure");
-        }
-        return result;
+        return future.join();
     }
 
     /**
      * Blocks up to {@code timeout} and returns the resolved {@code Outcome<T>}.
      *
-     * <p>Never throws. If the computation does not complete within the timeout, returns
-     * {@code Failure(Cause.of("Timeout after " + timeout))}. Handles interruption and
-     * execution exceptions gracefully:
+     * <p>Never throws for a failed, cancelled or rejected computation:
      *
      * <ul>
      *   <li>Timeout → {@code Failure(Cause.of("Timeout after " + timeout))}</li>
      *   <li>Interruption → re-interrupts thread, returns {@code Failure(Cause.of(e))}</li>
-     *   <li>ExecutionException → returns {@code Failure(Cause.of(cause))} (defensive; should not
-     *       occur due to CF invariant)</li>
      * </ul>
+     *
+     * <p>A zero or negative timeout does not wait: it returns the result if there is one, else the
+     * timeout failure. A timeout too long for a {@code long} of nanoseconds (about 292 years) is
+     * treated as that maximum.
      *
      * @param timeout the maximum time to wait (must not be null)
      * @return the resolved {@code Outcome<T>}, or a timeout/error {@code Failure}
+     * @throws NullPointerException if {@code timeout} is null
      *
      * <pre>{@code
      * // Completes before timeout
@@ -1717,38 +1759,40 @@ public final class AsyncOutcome<T> {
      * }</pre>
      */
     public Outcome<T> join(Duration timeout) {
-        Outcome<T> result;
+        Objects.requireNonNull(timeout, "timeout must not be null");
         try {
-            result = future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            if (timeout.isZero() || timeout.isNegative()) {
+                Outcome<T> now = future.getNow(null);
+                return now != null ? now : timedOut(timeout);
+            }
+            return future.get(toNanosClamped(timeout), TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
-            result = Outcome.failure(Cause.of("Timeout after " + timeout));
+            return timedOut(timeout);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            result = Outcome.failure(Cause.of(e));
+            return captured(e);
         } catch (ExecutionException e) {
-            // Should not happen — our CF invariant prevents exceptional completion for user code
-            result = Outcome.failure(Cause.of(e.getCause() != null ? e.getCause() : e));
+            // Unreachable while the invariant of `future` holds; get() declares it.
+            return captured(unwrap(e));
         }
-        if (logger.isTraceEnabled()) {
-            logger.trace("operation=join stage=chain_complete outcome={}",
-                result.isSuccess() ? "success" : "failure");
-        }
-        return result;
     }
 
     // --- Conversions ---
 
     /**
-     * Returns the underlying {@code CompletableFuture<Outcome<T>>}.
+     * Returns a {@code CompletableFuture<Outcome<T>>} that completes with this outcome.
      *
      * <p>This is a <em>lossless</em> conversion — the full {@code Outcome<T>} (including
      * the {@link Cause} on failure) is preserved in the future's result type. The CF never
-     * completes exceptionally for user-code errors (NFR10).
+     * completes exceptionally by itself (NFR10).
+     *
+     * <p>Every call returns an independent copy: cancelling, completing or obtruding it affects
+     * neither this {@code AsyncOutcome} nor anything derived from it.
      *
      * <p>Use this when you need to interop with APIs that accept {@code CompletableFuture}.
      * For a lossy conversion that unwraps the outcome, see {@link #toCompletionStage()}.
      *
-     * @return the underlying {@code CompletableFuture<Outcome<T>>}
+     * @return an independent copy of the underlying {@code CompletableFuture<Outcome<T>>}
      *
      * <pre>{@code
      * // Lossless — Outcome is preserved in the CF
@@ -1765,7 +1809,7 @@ public final class AsyncOutcome<T> {
      * }</pre>
      */
     public CompletableFuture<Outcome<T>> toCompletableFuture() {
-        return future;
+        return future.copy();
     }
 
     /**
@@ -1814,11 +1858,12 @@ public final class AsyncOutcome<T> {
     // --- Static combinators ---
 
     /**
-     * Combines two {@code AsyncOutcome}s in parallel, fail-fast on the first {@code Failure}
-     * (checked left to right after all complete).
+     * Combines two {@code AsyncOutcome}s in parallel, fail-fast: a {@code Failure} of any
+     * input is the result at once, without waiting for the others.
      *
-     * <p>Uses {@code CompletableFuture.allOf} internally — no polling. All inputs run
-     * concurrently; their results are collected only after all have completed.
+     * <p>The first input to fail decides the result. Among inputs that have already failed when
+     * this method is called, the leftmost wins. The other inputs keep running, nothing is
+     * cancelled. If all succeed, the values are in input order.
      *
      * @param ao1 the first {@code AsyncOutcome} (must not be null)
      * @param ao2 the second {@code AsyncOutcome} (must not be null)
@@ -1832,7 +1877,7 @@ public final class AsyncOutcome<T> {
      *     AsyncOutcome.success("hello"), AsyncOutcome.success(42));
      * // both resolves to Success(Tuple2("hello", 42))
      *
-     * // One fails — first failure (left to right) is returned
+     * // One fails — its failure is returned at once
      * AsyncOutcome<Tuple2<String, Integer>> failed = AsyncOutcome.zip(
      *     AsyncOutcome.failure(Cause.of("err1")), AsyncOutcome.success(42));
      * // failed resolves to Failure(Cause("err1"))
@@ -1842,23 +1887,14 @@ public final class AsyncOutcome<T> {
             AsyncOutcome<T1> ao1, AsyncOutcome<T2> ao2) {
         Objects.requireNonNull(ao1, "ao1 must not be null");
         Objects.requireNonNull(ao2, "ao2 must not be null");
-        return new AsyncOutcome<>(
-            CompletableFuture.allOf(ao1.future, ao2.future).thenApply(ignored -> {
-                Outcome<T1> r1 = ao1.future.join();
-                Outcome<T2> r2 = ao2.future.join();
-                if (r1.isFailure()) return Outcome.failure(((Outcome.Failure<T1>) r1).cause());
-                if (r2.isFailure()) return Outcome.failure(((Outcome.Failure<T2>) r2).cause());
-                return Outcome.success(Tuple.of(
-                    ((Outcome.Success<T1>) r1).value(),
-                    ((Outcome.Success<T2>) r2).value()
-                ));
-            })
-        );
+        return failFast(
+            () -> Outcome.zip(ao1.join(), ao2.join()),
+            Arrays.asList(ao1, ao2));
     }
 
     /**
-     * Combines three {@code AsyncOutcome}s in parallel, fail-fast on the first {@code Failure}
-     * (checked left to right).
+     * Combines three {@code AsyncOutcome}s in parallel, fail-fast: a {@code Failure} of any
+     * input is the result at once, without waiting for the others.
      *
      * @param ao1 the first {@code AsyncOutcome} (must not be null)
      * @param ao2 the second {@code AsyncOutcome} (must not be null)
@@ -1881,26 +1917,14 @@ public final class AsyncOutcome<T> {
         Objects.requireNonNull(ao1, "ao1 must not be null");
         Objects.requireNonNull(ao2, "ao2 must not be null");
         Objects.requireNonNull(ao3, "ao3 must not be null");
-        return new AsyncOutcome<>(
-            CompletableFuture.allOf(ao1.future, ao2.future, ao3.future).thenApply(ignored -> {
-                Outcome<T1> r1 = ao1.future.join();
-                Outcome<T2> r2 = ao2.future.join();
-                Outcome<T3> r3 = ao3.future.join();
-                if (r1.isFailure()) return Outcome.failure(((Outcome.Failure<T1>) r1).cause());
-                if (r2.isFailure()) return Outcome.failure(((Outcome.Failure<T2>) r2).cause());
-                if (r3.isFailure()) return Outcome.failure(((Outcome.Failure<T3>) r3).cause());
-                return Outcome.success(Tuple.of(
-                    ((Outcome.Success<T1>) r1).value(),
-                    ((Outcome.Success<T2>) r2).value(),
-                    ((Outcome.Success<T3>) r3).value()
-                ));
-            })
-        );
+        return failFast(
+            () -> Outcome.zip(ao1.join(), ao2.join(), ao3.join()),
+            Arrays.asList(ao1, ao2, ao3));
     }
 
     /**
-     * Combines four {@code AsyncOutcome}s in parallel, fail-fast on the first {@code Failure}
-     * (checked left to right).
+     * Combines four {@code AsyncOutcome}s in parallel, fail-fast: a {@code Failure} of any
+     * input is the result at once, without waiting for the others.
      *
      * @param ao1 the first {@code AsyncOutcome} (must not be null)
      * @param ao2 the second {@code AsyncOutcome} (must not be null)
@@ -1926,30 +1950,14 @@ public final class AsyncOutcome<T> {
         Objects.requireNonNull(ao2, "ao2 must not be null");
         Objects.requireNonNull(ao3, "ao3 must not be null");
         Objects.requireNonNull(ao4, "ao4 must not be null");
-        return new AsyncOutcome<>(
-            CompletableFuture.allOf(ao1.future, ao2.future, ao3.future, ao4.future)
-                .thenApply(ignored -> {
-                    Outcome<T1> r1 = ao1.future.join();
-                    Outcome<T2> r2 = ao2.future.join();
-                    Outcome<T3> r3 = ao3.future.join();
-                    Outcome<T4> r4 = ao4.future.join();
-                    if (r1.isFailure()) return Outcome.failure(((Outcome.Failure<T1>) r1).cause());
-                    if (r2.isFailure()) return Outcome.failure(((Outcome.Failure<T2>) r2).cause());
-                    if (r3.isFailure()) return Outcome.failure(((Outcome.Failure<T3>) r3).cause());
-                    if (r4.isFailure()) return Outcome.failure(((Outcome.Failure<T4>) r4).cause());
-                    return Outcome.success(Tuple.of(
-                        ((Outcome.Success<T1>) r1).value(),
-                        ((Outcome.Success<T2>) r2).value(),
-                        ((Outcome.Success<T3>) r3).value(),
-                        ((Outcome.Success<T4>) r4).value()
-                    ));
-                })
-        );
+        return failFast(
+            () -> Outcome.zip(ao1.join(), ao2.join(), ao3.join(), ao4.join()),
+            Arrays.asList(ao1, ao2, ao3, ao4));
     }
 
     /**
-     * Combines five {@code AsyncOutcome}s in parallel, fail-fast on the first {@code Failure}
-     * (checked left to right).
+     * Combines five {@code AsyncOutcome}s in parallel, fail-fast: a {@code Failure} of any
+     * input is the result at once, without waiting for the others.
      *
      * @param ao1 the first {@code AsyncOutcome} (must not be null)
      * @param ao2 the second {@code AsyncOutcome} (must not be null)
@@ -1979,33 +1987,15 @@ public final class AsyncOutcome<T> {
         Objects.requireNonNull(ao3, "ao3 must not be null");
         Objects.requireNonNull(ao4, "ao4 must not be null");
         Objects.requireNonNull(ao5, "ao5 must not be null");
-        return new AsyncOutcome<>(
-            CompletableFuture.allOf(ao1.future, ao2.future, ao3.future, ao4.future, ao5.future)
-                .thenApply(ignored -> {
-                    Outcome<T1> r1 = ao1.future.join();
-                    Outcome<T2> r2 = ao2.future.join();
-                    Outcome<T3> r3 = ao3.future.join();
-                    Outcome<T4> r4 = ao4.future.join();
-                    Outcome<T5> r5 = ao5.future.join();
-                    if (r1.isFailure()) return Outcome.failure(((Outcome.Failure<T1>) r1).cause());
-                    if (r2.isFailure()) return Outcome.failure(((Outcome.Failure<T2>) r2).cause());
-                    if (r3.isFailure()) return Outcome.failure(((Outcome.Failure<T3>) r3).cause());
-                    if (r4.isFailure()) return Outcome.failure(((Outcome.Failure<T4>) r4).cause());
-                    if (r5.isFailure()) return Outcome.failure(((Outcome.Failure<T5>) r5).cause());
-                    return Outcome.success(Tuple.of(
-                        ((Outcome.Success<T1>) r1).value(),
-                        ((Outcome.Success<T2>) r2).value(),
-                        ((Outcome.Success<T3>) r3).value(),
-                        ((Outcome.Success<T4>) r4).value(),
-                        ((Outcome.Success<T5>) r5).value()
-                    ));
-                })
-        );
+        return failFast(
+            () -> Outcome.zip(ao1.join(), ao2.join(), ao3.join(), ao4.join(),
+                ao5.join()),
+            Arrays.asList(ao1, ao2, ao3, ao4, ao5));
     }
 
     /**
-     * Combines six {@code AsyncOutcome}s in parallel, fail-fast on the first {@code Failure}
-     * (checked left to right).
+     * Combines six {@code AsyncOutcome}s in parallel, fail-fast: a {@code Failure} of any
+     * input is the result at once, without waiting for the others.
      *
      * @param ao1 the first {@code AsyncOutcome} (must not be null)
      * @param ao2 the second {@code AsyncOutcome} (must not be null)
@@ -2039,37 +2029,15 @@ public final class AsyncOutcome<T> {
         Objects.requireNonNull(ao4, "ao4 must not be null");
         Objects.requireNonNull(ao5, "ao5 must not be null");
         Objects.requireNonNull(ao6, "ao6 must not be null");
-        return new AsyncOutcome<>(
-            CompletableFuture.allOf(
-                ao1.future, ao2.future, ao3.future, ao4.future, ao5.future, ao6.future)
-                .thenApply(ignored -> {
-                    Outcome<T1> r1 = ao1.future.join();
-                    Outcome<T2> r2 = ao2.future.join();
-                    Outcome<T3> r3 = ao3.future.join();
-                    Outcome<T4> r4 = ao4.future.join();
-                    Outcome<T5> r5 = ao5.future.join();
-                    Outcome<T6> r6 = ao6.future.join();
-                    if (r1.isFailure()) return Outcome.failure(((Outcome.Failure<T1>) r1).cause());
-                    if (r2.isFailure()) return Outcome.failure(((Outcome.Failure<T2>) r2).cause());
-                    if (r3.isFailure()) return Outcome.failure(((Outcome.Failure<T3>) r3).cause());
-                    if (r4.isFailure()) return Outcome.failure(((Outcome.Failure<T4>) r4).cause());
-                    if (r5.isFailure()) return Outcome.failure(((Outcome.Failure<T5>) r5).cause());
-                    if (r6.isFailure()) return Outcome.failure(((Outcome.Failure<T6>) r6).cause());
-                    return Outcome.success(Tuple.of(
-                        ((Outcome.Success<T1>) r1).value(),
-                        ((Outcome.Success<T2>) r2).value(),
-                        ((Outcome.Success<T3>) r3).value(),
-                        ((Outcome.Success<T4>) r4).value(),
-                        ((Outcome.Success<T5>) r5).value(),
-                        ((Outcome.Success<T6>) r6).value()
-                    ));
-                })
-        );
+        return failFast(
+            () -> Outcome.zip(ao1.join(), ao2.join(), ao3.join(), ao4.join(),
+                ao5.join(), ao6.join()),
+            Arrays.asList(ao1, ao2, ao3, ao4, ao5, ao6));
     }
 
     /**
-     * Combines seven {@code AsyncOutcome}s in parallel, fail-fast on the first {@code Failure}
-     * (checked left to right).
+     * Combines seven {@code AsyncOutcome}s in parallel, fail-fast: a {@code Failure} of any
+     * input is the result at once, without waiting for the others.
      *
      * @param ao1 the first {@code AsyncOutcome} (must not be null)
      * @param ao2 the second {@code AsyncOutcome} (must not be null)
@@ -2107,41 +2075,15 @@ public final class AsyncOutcome<T> {
         Objects.requireNonNull(ao5, "ao5 must not be null");
         Objects.requireNonNull(ao6, "ao6 must not be null");
         Objects.requireNonNull(ao7, "ao7 must not be null");
-        return new AsyncOutcome<>(
-            CompletableFuture.allOf(
-                ao1.future, ao2.future, ao3.future, ao4.future,
-                ao5.future, ao6.future, ao7.future)
-                .thenApply(ignored -> {
-                    Outcome<T1> r1 = ao1.future.join();
-                    Outcome<T2> r2 = ao2.future.join();
-                    Outcome<T3> r3 = ao3.future.join();
-                    Outcome<T4> r4 = ao4.future.join();
-                    Outcome<T5> r5 = ao5.future.join();
-                    Outcome<T6> r6 = ao6.future.join();
-                    Outcome<T7> r7 = ao7.future.join();
-                    if (r1.isFailure()) return Outcome.failure(((Outcome.Failure<T1>) r1).cause());
-                    if (r2.isFailure()) return Outcome.failure(((Outcome.Failure<T2>) r2).cause());
-                    if (r3.isFailure()) return Outcome.failure(((Outcome.Failure<T3>) r3).cause());
-                    if (r4.isFailure()) return Outcome.failure(((Outcome.Failure<T4>) r4).cause());
-                    if (r5.isFailure()) return Outcome.failure(((Outcome.Failure<T5>) r5).cause());
-                    if (r6.isFailure()) return Outcome.failure(((Outcome.Failure<T6>) r6).cause());
-                    if (r7.isFailure()) return Outcome.failure(((Outcome.Failure<T7>) r7).cause());
-                    return Outcome.success(Tuple.of(
-                        ((Outcome.Success<T1>) r1).value(),
-                        ((Outcome.Success<T2>) r2).value(),
-                        ((Outcome.Success<T3>) r3).value(),
-                        ((Outcome.Success<T4>) r4).value(),
-                        ((Outcome.Success<T5>) r5).value(),
-                        ((Outcome.Success<T6>) r6).value(),
-                        ((Outcome.Success<T7>) r7).value()
-                    ));
-                })
-        );
+        return failFast(
+            () -> Outcome.zip(ao1.join(), ao2.join(), ao3.join(), ao4.join(),
+                ao5.join(), ao6.join(), ao7.join()),
+            Arrays.asList(ao1, ao2, ao3, ao4, ao5, ao6, ao7));
     }
 
     /**
-     * Combines eight {@code AsyncOutcome}s in parallel, fail-fast on the first {@code Failure}
-     * (checked left to right).
+     * Combines eight {@code AsyncOutcome}s in parallel, fail-fast: a {@code Failure} of any
+     * input is the result at once, without waiting for the others.
      *
      * @param ao1 the first {@code AsyncOutcome} (must not be null)
      * @param ao2 the second {@code AsyncOutcome} (must not be null)
@@ -2182,47 +2124,20 @@ public final class AsyncOutcome<T> {
         Objects.requireNonNull(ao6, "ao6 must not be null");
         Objects.requireNonNull(ao7, "ao7 must not be null");
         Objects.requireNonNull(ao8, "ao8 must not be null");
-        return new AsyncOutcome<>(
-            CompletableFuture.allOf(
-                ao1.future, ao2.future, ao3.future, ao4.future,
-                ao5.future, ao6.future, ao7.future, ao8.future)
-                .thenApply(ignored -> {
-                    Outcome<T1> r1 = ao1.future.join();
-                    Outcome<T2> r2 = ao2.future.join();
-                    Outcome<T3> r3 = ao3.future.join();
-                    Outcome<T4> r4 = ao4.future.join();
-                    Outcome<T5> r5 = ao5.future.join();
-                    Outcome<T6> r6 = ao6.future.join();
-                    Outcome<T7> r7 = ao7.future.join();
-                    Outcome<T8> r8 = ao8.future.join();
-                    if (r1.isFailure()) return Outcome.failure(((Outcome.Failure<T1>) r1).cause());
-                    if (r2.isFailure()) return Outcome.failure(((Outcome.Failure<T2>) r2).cause());
-                    if (r3.isFailure()) return Outcome.failure(((Outcome.Failure<T3>) r3).cause());
-                    if (r4.isFailure()) return Outcome.failure(((Outcome.Failure<T4>) r4).cause());
-                    if (r5.isFailure()) return Outcome.failure(((Outcome.Failure<T5>) r5).cause());
-                    if (r6.isFailure()) return Outcome.failure(((Outcome.Failure<T6>) r6).cause());
-                    if (r7.isFailure()) return Outcome.failure(((Outcome.Failure<T7>) r7).cause());
-                    if (r8.isFailure()) return Outcome.failure(((Outcome.Failure<T8>) r8).cause());
-                    return Outcome.success(Tuple.of(
-                        ((Outcome.Success<T1>) r1).value(),
-                        ((Outcome.Success<T2>) r2).value(),
-                        ((Outcome.Success<T3>) r3).value(),
-                        ((Outcome.Success<T4>) r4).value(),
-                        ((Outcome.Success<T5>) r5).value(),
-                        ((Outcome.Success<T6>) r6).value(),
-                        ((Outcome.Success<T7>) r7).value(),
-                        ((Outcome.Success<T8>) r8).value()
-                    ));
-                })
-        );
+        return failFast(
+            () -> Outcome.zip(ao1.join(), ao2.join(), ao3.join(), ao4.join(),
+                ao5.join(), ao6.join(), ao7.join(), ao8.join()),
+            Arrays.asList(ao1, ao2, ao3, ao4, ao5, ao6, ao7, ao8));
     }
 
     /**
-     * Sequences a collection of {@code AsyncOutcome}s in parallel, fail-fast (left-to-right check).
+     * Sequences a collection of {@code AsyncOutcome}s in parallel, fail-fast: a {@code Failure}
+     * of any input is the result at once, without waiting for the others.
      *
-     * <p>All inputs run concurrently via {@code CompletableFuture.allOf}. After all complete,
-     * results are checked left to right — the first {@code Failure} is returned. If all succeed,
-     * the values are collected into a {@code Seq<T>}.
+     * <p>The first input to fail decides the result. Among inputs that have already failed when
+     * this method is called, the leftmost wins. The other inputs keep running, nothing is
+     * cancelled. If all succeed, the values are in input order.
+     * An empty input gives {@code Success} of an empty {@code Seq}.
      *
      * @param asyncOutcomes the collection of {@code AsyncOutcome}s to sequence (must not be null, elements must not be null)
      * @param <T> the type of the success values
@@ -2234,7 +2149,7 @@ public final class AsyncOutcome<T> {
      *     List.of(AsyncOutcome.success("a"), AsyncOutcome.success("b")));
      * // ok resolves to Success(List("a", "b"))
      *
-     * // One fails — first failure returned
+     * // One fails — its failure is returned at once
      * AsyncOutcome<Seq<String>> failed = AsyncOutcome.sequence(
      *     List.of(AsyncOutcome.success("a"), AsyncOutcome.failure(Cause.of("err"))));
      * // failed resolves to Failure(Cause("err"))
@@ -2245,37 +2160,19 @@ public final class AsyncOutcome<T> {
      * }</pre>
      */
     public static <T> AsyncOutcome<Seq<T>> sequence(Iterable<AsyncOutcome<T>> asyncOutcomes) {
-        Objects.requireNonNull(asyncOutcomes, "asyncOutcomes must not be null");
-        ArrayList<AsyncOutcome<T>> list = new ArrayList<>();
-        for (AsyncOutcome<T> ao : asyncOutcomes) {
-            Objects.requireNonNull(ao, "asyncOutcomes must not contain null");
-            list.add(ao);
-        }
-        if (list.isEmpty()) {
-            return AsyncOutcome.success(List.empty());
-        }
-        CompletableFuture<?>[] futures = list.stream()
-            .map(ao -> ao.future)
-            .toArray(CompletableFuture[]::new);
-        return new AsyncOutcome<>(CompletableFuture.allOf(futures).thenApply(ignored -> {
-            ArrayList<T> values = new ArrayList<>();
-            for (AsyncOutcome<T> ao : list) {
-                Outcome<T> outcome = ao.future.join();
-                if (outcome.isFailure())
-                    return Outcome.<Seq<T>>failure(((Outcome.Failure<T>) outcome).cause());
-                values.add(((Outcome.Success<T>) outcome).value());
-            }
-            return Outcome.success(List.ofAll(values));
-        }));
+        ArrayList<AsyncOutcome<T>> inputs = copyOf(asyncOutcomes);
+        return failFast(() -> Outcome.sequence(results(inputs)), inputs);
     }
 
     /**
      * Applies {@code mapper} to each element producing {@code AsyncOutcome}s, runs them in
-     * parallel via {@code allOf}, then sequences results fail-fast (left-to-right).
+     * parallel and sequences the results fail-fast, without waiting for the rest.
      *
      * <p>This is equivalent to mapping each element to an {@code AsyncOutcome} and then calling
-     * {@link #sequence}. If the mapper throws for any element, the exception is captured as an
-     * immediate {@code Failure} — remaining elements are not mapped.
+     * {@link #sequence}: the first item to fail decides the result, the leftmost one if several
+     * have already failed once the items are started. If the mapper throws or returns null for an
+     * element, that item is a {@code Failure} and the remaining elements are not mapped; items
+     * started before it keep running.
      *
      * @param elements the elements to traverse (must not be null)
      * @param mapper the function mapping each element to an {@code AsyncOutcome} (must not be null)
@@ -2305,33 +2202,16 @@ public final class AsyncOutcome<T> {
             Outcome.CheckedFunction<? super A, ? extends AsyncOutcome<T>> mapper) {
         Objects.requireNonNull(elements, "elements must not be null");
         Objects.requireNonNull(mapper, "mapper must not be null");
-        ArrayList<AsyncOutcome<T>> list = new ArrayList<>();
+        ArrayList<AsyncOutcome<T>> inputs = new ArrayList<>();
         for (A a : elements) {
-            AsyncOutcome<T> ao;
             try {
-                ao = mapper.apply(a);
+                inputs.add(Objects.requireNonNull(mapper.applyChecked(a), "mapper returned null AsyncOutcome"));
             } catch (Throwable t) {
-                return AsyncOutcome.failure(Cause.of(t));
+                inputs.add(new AsyncOutcome<>(CompletableFuture.completedFuture(captured(t))));
+                break; // the result is a failure already, do not start more work
             }
-            Objects.requireNonNull(ao, "mapper returned null AsyncOutcome");
-            list.add(ao);
         }
-        if (list.isEmpty()) {
-            return AsyncOutcome.success(List.empty());
-        }
-        CompletableFuture<?>[] futures = list.stream()
-            .map(ao -> ao.future)
-            .toArray(CompletableFuture[]::new);
-        return new AsyncOutcome<>(CompletableFuture.allOf(futures).thenApply(ignored -> {
-            ArrayList<T> values = new ArrayList<>();
-            for (AsyncOutcome<T> ao : list) {
-                Outcome<T> outcome = ao.future.join();
-                if (outcome.isFailure())
-                    return Outcome.<Seq<T>>failure(((Outcome.Failure<T>) outcome).cause());
-                values.add(((Outcome.Success<T>) outcome).value());
-            }
-            return Outcome.success(List.ofAll(values));
-        }));
+        return failFast(() -> Outcome.sequence(results(inputs)), inputs);
     }
 
     // --- Accumulating combinators ---
@@ -2368,20 +2248,9 @@ public final class AsyncOutcome<T> {
             AsyncOutcome<T1> ao1, AsyncOutcome<T2> ao2) {
         Objects.requireNonNull(ao1, "ao1 must not be null");
         Objects.requireNonNull(ao2, "ao2 must not be null");
-        return new AsyncOutcome<>(
-            CompletableFuture.allOf(ao1.future, ao2.future).thenApply(ignored -> {
-                Outcome<T1> r1 = ao1.future.join();
-                Outcome<T2> r2 = ao2.future.join();
-                ArrayList<Cause> errors = new ArrayList<>();
-                if (r1.isFailure()) errors.add(((Outcome.Failure<T1>) r1).cause());
-                if (r2.isFailure()) errors.add(((Outcome.Failure<T2>) r2).cause());
-                if (!errors.isEmpty()) return Outcome.failure(Cause.all(errors));
-                return Outcome.success(Tuple.of(
-                    ((Outcome.Success<T1>) r1).value(),
-                    ((Outcome.Success<T2>) r2).value()
-                ));
-            })
-        );
+        return awaitAll(
+            () -> Outcome.zipAccumulating(ao1.join(), ao2.join()),
+            Arrays.asList(ao1, ao2));
     }
 
     /**
@@ -2406,23 +2275,9 @@ public final class AsyncOutcome<T> {
         Objects.requireNonNull(ao1, "ao1 must not be null");
         Objects.requireNonNull(ao2, "ao2 must not be null");
         Objects.requireNonNull(ao3, "ao3 must not be null");
-        return new AsyncOutcome<>(
-            CompletableFuture.allOf(ao1.future, ao2.future, ao3.future).thenApply(ignored -> {
-                Outcome<T1> r1 = ao1.future.join();
-                Outcome<T2> r2 = ao2.future.join();
-                Outcome<T3> r3 = ao3.future.join();
-                ArrayList<Cause> errors = new ArrayList<>();
-                if (r1.isFailure()) errors.add(((Outcome.Failure<T1>) r1).cause());
-                if (r2.isFailure()) errors.add(((Outcome.Failure<T2>) r2).cause());
-                if (r3.isFailure()) errors.add(((Outcome.Failure<T3>) r3).cause());
-                if (!errors.isEmpty()) return Outcome.failure(Cause.all(errors));
-                return Outcome.success(Tuple.of(
-                    ((Outcome.Success<T1>) r1).value(),
-                    ((Outcome.Success<T2>) r2).value(),
-                    ((Outcome.Success<T3>) r3).value()
-                ));
-            })
-        );
+        return awaitAll(
+            () -> Outcome.zipAccumulating(ao1.join(), ao2.join(), ao3.join()),
+            Arrays.asList(ao1, ao2, ao3));
     }
 
     /**
@@ -2452,26 +2307,9 @@ public final class AsyncOutcome<T> {
         Objects.requireNonNull(ao2, "ao2 must not be null");
         Objects.requireNonNull(ao3, "ao3 must not be null");
         Objects.requireNonNull(ao4, "ao4 must not be null");
-        return new AsyncOutcome<>(
-            CompletableFuture.allOf(ao1.future, ao2.future, ao3.future, ao4.future).thenApply(ignored -> {
-                Outcome<T1> r1 = ao1.future.join();
-                Outcome<T2> r2 = ao2.future.join();
-                Outcome<T3> r3 = ao3.future.join();
-                Outcome<T4> r4 = ao4.future.join();
-                ArrayList<Cause> errors = new ArrayList<>();
-                if (r1.isFailure()) errors.add(((Outcome.Failure<T1>) r1).cause());
-                if (r2.isFailure()) errors.add(((Outcome.Failure<T2>) r2).cause());
-                if (r3.isFailure()) errors.add(((Outcome.Failure<T3>) r3).cause());
-                if (r4.isFailure()) errors.add(((Outcome.Failure<T4>) r4).cause());
-                if (!errors.isEmpty()) return Outcome.failure(Cause.all(errors));
-                return Outcome.success(Tuple.of(
-                    ((Outcome.Success<T1>) r1).value(),
-                    ((Outcome.Success<T2>) r2).value(),
-                    ((Outcome.Success<T3>) r3).value(),
-                    ((Outcome.Success<T4>) r4).value()
-                ));
-            })
-        );
+        return awaitAll(
+            () -> Outcome.zipAccumulating(ao1.join(), ao2.join(), ao3.join(), ao4.join()),
+            Arrays.asList(ao1, ao2, ao3, ao4));
     }
 
     /**
@@ -2506,30 +2344,10 @@ public final class AsyncOutcome<T> {
         Objects.requireNonNull(ao3, "ao3 must not be null");
         Objects.requireNonNull(ao4, "ao4 must not be null");
         Objects.requireNonNull(ao5, "ao5 must not be null");
-        return new AsyncOutcome<>(
-            CompletableFuture.allOf(ao1.future, ao2.future, ao3.future, ao4.future, ao5.future)
-                .thenApply(ignored -> {
-                    Outcome<T1> r1 = ao1.future.join();
-                    Outcome<T2> r2 = ao2.future.join();
-                    Outcome<T3> r3 = ao3.future.join();
-                    Outcome<T4> r4 = ao4.future.join();
-                    Outcome<T5> r5 = ao5.future.join();
-                    ArrayList<Cause> errors = new ArrayList<>();
-                    if (r1.isFailure()) errors.add(((Outcome.Failure<T1>) r1).cause());
-                    if (r2.isFailure()) errors.add(((Outcome.Failure<T2>) r2).cause());
-                    if (r3.isFailure()) errors.add(((Outcome.Failure<T3>) r3).cause());
-                    if (r4.isFailure()) errors.add(((Outcome.Failure<T4>) r4).cause());
-                    if (r5.isFailure()) errors.add(((Outcome.Failure<T5>) r5).cause());
-                    if (!errors.isEmpty()) return Outcome.failure(Cause.all(errors));
-                    return Outcome.success(Tuple.of(
-                        ((Outcome.Success<T1>) r1).value(),
-                        ((Outcome.Success<T2>) r2).value(),
-                        ((Outcome.Success<T3>) r3).value(),
-                        ((Outcome.Success<T4>) r4).value(),
-                        ((Outcome.Success<T5>) r5).value()
-                    ));
-                })
-        );
+        return awaitAll(
+            () -> Outcome.zipAccumulating(ao1.join(), ao2.join(), ao3.join(), ao4.join(),
+                ao5.join()),
+            Arrays.asList(ao1, ao2, ao3, ao4, ao5));
     }
 
     /**
@@ -2567,33 +2385,10 @@ public final class AsyncOutcome<T> {
         Objects.requireNonNull(ao4, "ao4 must not be null");
         Objects.requireNonNull(ao5, "ao5 must not be null");
         Objects.requireNonNull(ao6, "ao6 must not be null");
-        return new AsyncOutcome<>(
-            CompletableFuture.allOf(ao1.future, ao2.future, ao3.future, ao4.future, ao5.future, ao6.future)
-                .thenApply(ignored -> {
-                    Outcome<T1> r1 = ao1.future.join();
-                    Outcome<T2> r2 = ao2.future.join();
-                    Outcome<T3> r3 = ao3.future.join();
-                    Outcome<T4> r4 = ao4.future.join();
-                    Outcome<T5> r5 = ao5.future.join();
-                    Outcome<T6> r6 = ao6.future.join();
-                    ArrayList<Cause> errors = new ArrayList<>();
-                    if (r1.isFailure()) errors.add(((Outcome.Failure<T1>) r1).cause());
-                    if (r2.isFailure()) errors.add(((Outcome.Failure<T2>) r2).cause());
-                    if (r3.isFailure()) errors.add(((Outcome.Failure<T3>) r3).cause());
-                    if (r4.isFailure()) errors.add(((Outcome.Failure<T4>) r4).cause());
-                    if (r5.isFailure()) errors.add(((Outcome.Failure<T5>) r5).cause());
-                    if (r6.isFailure()) errors.add(((Outcome.Failure<T6>) r6).cause());
-                    if (!errors.isEmpty()) return Outcome.failure(Cause.all(errors));
-                    return Outcome.success(Tuple.of(
-                        ((Outcome.Success<T1>) r1).value(),
-                        ((Outcome.Success<T2>) r2).value(),
-                        ((Outcome.Success<T3>) r3).value(),
-                        ((Outcome.Success<T4>) r4).value(),
-                        ((Outcome.Success<T5>) r5).value(),
-                        ((Outcome.Success<T6>) r6).value()
-                    ));
-                })
-        );
+        return awaitAll(
+            () -> Outcome.zipAccumulating(ao1.join(), ao2.join(), ao3.join(), ao4.join(),
+                ao5.join(), ao6.join()),
+            Arrays.asList(ao1, ao2, ao3, ao4, ao5, ao6));
     }
 
     /**
@@ -2635,37 +2430,10 @@ public final class AsyncOutcome<T> {
         Objects.requireNonNull(ao5, "ao5 must not be null");
         Objects.requireNonNull(ao6, "ao6 must not be null");
         Objects.requireNonNull(ao7, "ao7 must not be null");
-        return new AsyncOutcome<>(
-            CompletableFuture.allOf(
-                ao1.future, ao2.future, ao3.future, ao4.future, ao5.future, ao6.future, ao7.future)
-                .thenApply(ignored -> {
-                    Outcome<T1> r1 = ao1.future.join();
-                    Outcome<T2> r2 = ao2.future.join();
-                    Outcome<T3> r3 = ao3.future.join();
-                    Outcome<T4> r4 = ao4.future.join();
-                    Outcome<T5> r5 = ao5.future.join();
-                    Outcome<T6> r6 = ao6.future.join();
-                    Outcome<T7> r7 = ao7.future.join();
-                    ArrayList<Cause> errors = new ArrayList<>();
-                    if (r1.isFailure()) errors.add(((Outcome.Failure<T1>) r1).cause());
-                    if (r2.isFailure()) errors.add(((Outcome.Failure<T2>) r2).cause());
-                    if (r3.isFailure()) errors.add(((Outcome.Failure<T3>) r3).cause());
-                    if (r4.isFailure()) errors.add(((Outcome.Failure<T4>) r4).cause());
-                    if (r5.isFailure()) errors.add(((Outcome.Failure<T5>) r5).cause());
-                    if (r6.isFailure()) errors.add(((Outcome.Failure<T6>) r6).cause());
-                    if (r7.isFailure()) errors.add(((Outcome.Failure<T7>) r7).cause());
-                    if (!errors.isEmpty()) return Outcome.failure(Cause.all(errors));
-                    return Outcome.success(Tuple.of(
-                        ((Outcome.Success<T1>) r1).value(),
-                        ((Outcome.Success<T2>) r2).value(),
-                        ((Outcome.Success<T3>) r3).value(),
-                        ((Outcome.Success<T4>) r4).value(),
-                        ((Outcome.Success<T5>) r5).value(),
-                        ((Outcome.Success<T6>) r6).value(),
-                        ((Outcome.Success<T7>) r7).value()
-                    ));
-                })
-        );
+        return awaitAll(
+            () -> Outcome.zipAccumulating(ao1.join(), ao2.join(), ao3.join(), ao4.join(),
+                ao5.join(), ao6.join(), ao7.join()),
+            Arrays.asList(ao1, ao2, ao3, ao4, ao5, ao6, ao7));
     }
 
     /**
@@ -2711,41 +2479,10 @@ public final class AsyncOutcome<T> {
         Objects.requireNonNull(ao6, "ao6 must not be null");
         Objects.requireNonNull(ao7, "ao7 must not be null");
         Objects.requireNonNull(ao8, "ao8 must not be null");
-        return new AsyncOutcome<>(
-            CompletableFuture.allOf(
-                ao1.future, ao2.future, ao3.future, ao4.future,
-                ao5.future, ao6.future, ao7.future, ao8.future)
-                .thenApply(ignored -> {
-                    Outcome<T1> r1 = ao1.future.join();
-                    Outcome<T2> r2 = ao2.future.join();
-                    Outcome<T3> r3 = ao3.future.join();
-                    Outcome<T4> r4 = ao4.future.join();
-                    Outcome<T5> r5 = ao5.future.join();
-                    Outcome<T6> r6 = ao6.future.join();
-                    Outcome<T7> r7 = ao7.future.join();
-                    Outcome<T8> r8 = ao8.future.join();
-                    ArrayList<Cause> errors = new ArrayList<>();
-                    if (r1.isFailure()) errors.add(((Outcome.Failure<T1>) r1).cause());
-                    if (r2.isFailure()) errors.add(((Outcome.Failure<T2>) r2).cause());
-                    if (r3.isFailure()) errors.add(((Outcome.Failure<T3>) r3).cause());
-                    if (r4.isFailure()) errors.add(((Outcome.Failure<T4>) r4).cause());
-                    if (r5.isFailure()) errors.add(((Outcome.Failure<T5>) r5).cause());
-                    if (r6.isFailure()) errors.add(((Outcome.Failure<T6>) r6).cause());
-                    if (r7.isFailure()) errors.add(((Outcome.Failure<T7>) r7).cause());
-                    if (r8.isFailure()) errors.add(((Outcome.Failure<T8>) r8).cause());
-                    if (!errors.isEmpty()) return Outcome.failure(Cause.all(errors));
-                    return Outcome.success(Tuple.of(
-                        ((Outcome.Success<T1>) r1).value(),
-                        ((Outcome.Success<T2>) r2).value(),
-                        ((Outcome.Success<T3>) r3).value(),
-                        ((Outcome.Success<T4>) r4).value(),
-                        ((Outcome.Success<T5>) r5).value(),
-                        ((Outcome.Success<T6>) r6).value(),
-                        ((Outcome.Success<T7>) r7).value(),
-                        ((Outcome.Success<T8>) r8).value()
-                    ));
-                })
-        );
+        return awaitAll(
+            () -> Outcome.zipAccumulating(ao1.join(), ao2.join(), ao3.join(), ao4.join(),
+                ao5.join(), ao6.join(), ao7.join(), ao8.join()),
+            Arrays.asList(ao1, ao2, ao3, ao4, ao5, ao6, ao7, ao8));
     }
 
     /**
@@ -2775,29 +2512,8 @@ public final class AsyncOutcome<T> {
      * }</pre>
      */
     public static <T> AsyncOutcome<Seq<T>> sequenceAccumulating(Iterable<AsyncOutcome<T>> asyncOutcomes) {
-        Objects.requireNonNull(asyncOutcomes, "asyncOutcomes must not be null");
-        ArrayList<AsyncOutcome<T>> list = new ArrayList<>();
-        for (AsyncOutcome<T> ao : asyncOutcomes) {
-            Objects.requireNonNull(ao, "asyncOutcomes must not contain null");
-            list.add(ao);
-        }
-        if (list.isEmpty()) {
-            return AsyncOutcome.success(List.empty());
-        }
-        CompletableFuture<?>[] futures = list.stream()
-            .map(ao -> ao.future)
-            .toArray(CompletableFuture[]::new);
-        return new AsyncOutcome<>(CompletableFuture.allOf(futures).thenApply(ignored -> {
-            ArrayList<T> values = new ArrayList<>();
-            ArrayList<Cause> errors = new ArrayList<>();
-            for (AsyncOutcome<T> ao : list) {
-                Outcome<T> outcome = ao.future.join();
-                if (outcome.isFailure()) errors.add(((Outcome.Failure<T>) outcome).cause());
-                else values.add(((Outcome.Success<T>) outcome).value());
-            }
-            if (!errors.isEmpty()) return Outcome.<Seq<T>>failure(Cause.all(errors));
-            return Outcome.success(List.ofAll(values));
-        }));
+        ArrayList<AsyncOutcome<T>> inputs = copyOf(asyncOutcomes);
+        return awaitAll(() -> Outcome.sequenceAccumulating(results(inputs)), inputs);
     }
 
     /**
@@ -2836,38 +2552,26 @@ public final class AsyncOutcome<T> {
             Outcome.CheckedFunction<? super A, ? extends AsyncOutcome<T>> mapper) {
         Objects.requireNonNull(elements, "elements must not be null");
         Objects.requireNonNull(mapper, "mapper must not be null");
-        ArrayList<AsyncOutcome<T>> list = new ArrayList<>();
-        ArrayList<Cause> earlyErrors = new ArrayList<>();
+        ArrayList<AsyncOutcome<T>> inputs = new ArrayList<>();
+        ArrayList<Cause> mapperErrors = new ArrayList<>();
         for (A a : elements) {
             try {
-                AsyncOutcome<T> ao = mapper.apply(a);
-                Objects.requireNonNull(ao, "mapper returned null AsyncOutcome");
-                list.add(ao);
+                inputs.add(Objects.requireNonNull(mapper.applyChecked(a), "mapper returned null AsyncOutcome"));
             } catch (Throwable t) {
-                earlyErrors.add(Cause.of(t));
-                // NO isFatal check — AsyncOutcome convention (NFR10 / story 3.2 design decision)
+                mapperErrors.add(causeOf(t));
             }
         }
-        if (list.isEmpty() && earlyErrors.isEmpty()) {
-            return AsyncOutcome.success(List.empty());
-        }
-        if (list.isEmpty()) {
-            return AsyncOutcome.failure(Cause.all(earlyErrors));
-        }
-        CompletableFuture<?>[] futures = list.stream()
-            .map(ao -> ao.future)
-            .toArray(CompletableFuture[]::new);
-        return new AsyncOutcome<>(CompletableFuture.allOf(futures).thenApply(ignored -> {
-            ArrayList<T> values = new ArrayList<>();
-            ArrayList<Cause> errors = new ArrayList<>(earlyErrors);
-            for (AsyncOutcome<T> ao : list) {
-                Outcome<T> outcome = ao.future.join();
-                if (outcome.isFailure()) errors.add(((Outcome.Failure<T>) outcome).cause());
-                else values.add(((Outcome.Success<T>) outcome).value());
+        return awaitAll(() -> {
+            Outcome<Seq<T>> results = Outcome.sequenceAccumulating(results(inputs));
+            if (mapperErrors.isEmpty()) {
+                return results;
             }
-            if (!errors.isEmpty()) return Outcome.<Seq<T>>failure(Cause.all(errors));
-            return Outcome.success(List.ofAll(values));
-        }));
+            ArrayList<Cause> errors = new ArrayList<>(mapperErrors);
+            if (results instanceof Outcome.Failure<Seq<T>> failure) {
+                errors.add(failure.cause());
+            }
+            return Outcome.failure(Cause.all(errors));
+        }, inputs);
     }
 
     // --- Race combinators ---
@@ -2881,6 +2585,8 @@ public final class AsyncOutcome<T> {
      *
      * <p>If <em>all</em> inputs fail, the result is completed with a {@code Failure} containing
      * all accumulated causes ({@link CompositeCause} if multiple, or a single {@link Cause} if only one).
+     *
+     * <p>The result always completes once the inputs do; a cancelled input counts as a failure.
      *
      * @param asyncOutcomes the inputs to race (must not be null or empty, elements must not be null)
      * @param <T> the type of the success value
@@ -2904,29 +2610,34 @@ public final class AsyncOutcome<T> {
      */
     @SafeVarargs
     public static <T> AsyncOutcome<T> firstSuccess(AsyncOutcome<T>... asyncOutcomes) {
-        Objects.requireNonNull(asyncOutcomes, "asyncOutcomes must not be null");
-        if (asyncOutcomes.length == 0) throw new IllegalArgumentException("asyncOutcomes must not be empty");
-        for (int i = 0; i < asyncOutcomes.length; i++) {
-            Objects.requireNonNull(asyncOutcomes[i], "asyncOutcomes[" + i + "] must not be null");
-        }
-        CompletableFuture<Outcome<T>> result = new CompletableFuture<>();
-        AtomicInteger remaining = new AtomicInteger(asyncOutcomes.length);
-        ConcurrentLinkedQueue<Cause> failures = new ConcurrentLinkedQueue<>();
-        for (AsyncOutcome<T> ao : asyncOutcomes) {
-            ao.future.whenComplete((outcome, ignored) -> {
-                if (outcome != null && outcome.isSuccess()) {
-                    result.complete(outcome);
-                } else {
-                    if (outcome != null && outcome.isFailure()) {
-                        failures.add(((Outcome.Failure<T>) outcome).cause());
-                    }
-                    if (remaining.decrementAndGet() == 0) {
-                        result.complete(Outcome.failure(Cause.all(failures)));
-                    }
-                }
-            });
-        }
-        return new AsyncOutcome<>(result);
+        return raceForSuccess(checkedInputs(asyncOutcomes));
+    }
+
+    /**
+     * Returns the first {@code AsyncOutcome} of a collection that resolves to {@code Success}.
+     *
+     * <p>The same as {@link #firstSuccess(AsyncOutcome[])} for inputs held in a collection. If
+     * <em>all</em> inputs fail, the result is a {@code Failure} with all their causes.
+     *
+     * @param asyncOutcomes the inputs to race (must not be null or empty, elements must not be null)
+     * @param <T> the type of the success value
+     * @return {@code Success(value)} of the first success, or {@code Failure(accumulated causes)} if all fail
+     * @throws IllegalArgumentException if {@code asyncOutcomes} is empty
+     * @throws NullPointerException if {@code asyncOutcomes} or one of its elements is null
+     *
+     * <pre>{@code
+     * // One request per mirror, the first good answer wins
+     * Executor executor = Executors.newFixedThreadPool(4);
+     * List<AsyncOutcome<String>> requests = List.of("mirror1", "mirror2")
+     *     .map(host -> AsyncOutcome.supply(() -> "page from " + host, executor));
+     * AsyncOutcome<String> page = AsyncOutcome.firstSuccess(requests);
+     * // page resolves to Success of whichever request succeeds first
+     * }</pre>
+     */
+    public static <T> AsyncOutcome<T> firstSuccess(Iterable<AsyncOutcome<T>> asyncOutcomes) {
+        ArrayList<AsyncOutcome<T>> inputs = copyOf(asyncOutcomes);
+        if (inputs.isEmpty()) throw new IllegalArgumentException("asyncOutcomes must not be empty");
+        return raceForSuccess(inputs);
     }
 
     /**
@@ -2959,15 +2670,299 @@ public final class AsyncOutcome<T> {
      */
     @SafeVarargs
     public static <T> AsyncOutcome<T> any(AsyncOutcome<T>... asyncOutcomes) {
+        CompletableFuture<Outcome<T>> result = new CompletableFuture<>();
+        for (AsyncOutcome<T> input : checkedInputs(asyncOutcomes)) {
+            input.future.thenAccept(result::complete);
+        }
+        return new AsyncOutcome<>(result);
+    }
+
+    // --- Manual completion ---
+
+    /**
+     * The producer side of an {@code AsyncOutcome} completed by hand, created by
+     * {@link AsyncOutcome#promise()}.
+     *
+     * <p>The first completion wins: it returns {@code true}, every later one returns {@code false}
+     * and changes nothing. All methods are safe to call from any thread. Operations without an
+     * executor attached to {@link #outcome()} run on the thread that completes the promise.
+     *
+     * <pre>{@code
+     * AsyncOutcome.Promise<String> promise = AsyncOutcome.promise();
+     * boolean first = promise.succeed("hello");          // true
+     * boolean second = promise.fail(Cause.of("late"));   // false
+     * // promise.outcome() resolves to Success("hello")
+     * }</pre>
+     *
+     * @param <T> the type of the success value
+     */
+    public static final class Promise<T> {
+
+        private final AsyncOutcome<T> outcome = new AsyncOutcome<>(new CompletableFuture<>());
+
+        private Promise() {
+        }
+
+        /**
+         * Completes the outcome with {@code Success(value)}, unless it is already completed.
+         *
+         * @param value the success value (null is accepted, following Vavr convention)
+         * @return {@code true} if this call completed the outcome, {@code false} if it was already completed
+         *
+         * <pre>{@code
+         * AsyncOutcome.Promise<Integer> promise = AsyncOutcome.promise();
+         * promise.succeed(42);
+         * // promise.outcome() resolves to Success(42)
+         * }</pre>
+         */
+        public boolean succeed(T value) {
+            return outcome.future.complete(Outcome.success(value));
+        }
+
+        /**
+         * Completes the outcome with {@code Failure(cause)}, unless it is already completed.
+         *
+         * @param cause the failure cause (must not be null)
+         * @return {@code true} if this call completed the outcome, {@code false} if it was already completed
+         * @throws NullPointerException if {@code cause} is null, also when already completed
+         *
+         * <pre>{@code
+         * AsyncOutcome.Promise<Integer> promise = AsyncOutcome.promise();
+         * promise.fail(Cause.of(new IOException("connection lost")));
+         * // promise.outcome() resolves to Failure(Cause("connection lost"))
+         * }</pre>
+         */
+        public boolean fail(Cause cause) {
+            Objects.requireNonNull(cause, "cause must not be null");
+            return outcome.future.complete(Outcome.failure(cause));
+        }
+
+        /**
+         * Returns the {@code AsyncOutcome} that this promise completes, the same instance on every call.
+         *
+         * @return the consumer side of this promise
+         *
+         * <pre>{@code
+         * AsyncOutcome.Promise<Integer> promise = AsyncOutcome.promise();
+         * AsyncOutcome<Integer> doubled = promise.outcome().map(n -> n * 2);
+         * promise.succeed(21);
+         * // doubled resolves to Success(42)
+         * }</pre>
+         */
+        public AsyncOutcome<T> outcome() {
+            return outcome;
+        }
+    }
+
+    // --- Internal helpers: capturing ---
+
+    /** Removes the wrappers that futures put around an exception. */
+    private static Throwable unwrap(Throwable throwable) {
+        Throwable t = throwable;
+        while ((t instanceof CompletionException || t instanceof ExecutionException) && t.getCause() != null) {
+            t = t.getCause();
+        }
+        return t;
+    }
+
+    /** {@link Cause#of(Throwable)} that survives a throwable whose {@code getMessage()} throws. */
+    private static Cause causeOf(Throwable throwable) {
+        try {
+            return Cause.of(throwable);
+        } catch (Throwable broken) {
+            return Cause.of(throwable.getClass().getName(), throwable);
+        }
+    }
+
+    /** The failure for a caught throwable, a fatal one included. */
+    private static <T> Outcome<T> captured(Throwable throwable) {
+        return Outcome.failure(causeOf(throwable));
+    }
+
+    /** Runs a computation that must end as an {@code Outcome}, whatever it throws. */
+    private static <T> Outcome<T> capture(Supplier<Outcome<T>> computation) {
+        try {
+            return computation.get();
+        } catch (Throwable t) {
+            return captured(t);
+        }
+    }
+
+    private static <T> Outcome<T> timedOut(Duration timeout) {
+        return Outcome.failure(Cause.of("Timeout after " + timeout));
+    }
+
+    /** Nanoseconds of a non-negative duration; the maximum if they do not fit. */
+    private static long toNanosClamped(Duration duration) {
+        try {
+            return duration.toNanos();
+        } catch (ArithmeticException e) {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    // --- Internal helpers: steps ---
+
+    /** Starts a computation on the executor. */
+    private static <T> AsyncOutcome<T> start(Supplier<Outcome<T>> computation, Executor executor) {
+        try {
+            return new AsyncOutcome<>(CompletableFuture.supplyAsync(() -> capture(computation), executor));
+        } catch (Throwable rejection) {
+            return new AsyncOutcome<>(CompletableFuture.completedFuture(captured(rejection)));
+        }
+    }
+
+    /** Appends a synchronous step, on the completing thread. */
+    private <U> AsyncOutcome<U> then(Function<Outcome<T>, Outcome<U>> step) {
+        return new AsyncOutcome<>(future.thenApply(outcome -> capture(() -> step.apply(outcome))));
+    }
+
+    /** Appends a synchronous step, on the executor. */
+    private <U> AsyncOutcome<U> then(Function<Outcome<T>, Outcome<U>> step, Executor executor) {
+        return normalised(future.thenApplyAsync(outcome -> capture(() -> step.apply(outcome)), executor));
+    }
+
+    /** Appends an asynchronous step that captures its own exceptions, on the completing thread. */
+    private <U> AsyncOutcome<U> thenAsync(Function<Outcome<T>, CompletableFuture<Outcome<U>>> step) {
+        return new AsyncOutcome<>(future.thenCompose(step));
+    }
+
+    /** Appends an asynchronous step that captures its own exceptions, on the executor. */
+    private <U> AsyncOutcome<U> thenAsync(Function<Outcome<T>, CompletableFuture<Outcome<U>>> step, Executor executor) {
+        return normalised(future.thenComposeAsync(step, executor));
+    }
+
+    /**
+     * Turns the rejection that a stage bound to an executor may store into a failure. If this
+     * source had failed, its cause is kept in front of the rejection.
+     */
+    private <U> AsyncOutcome<U> normalised(CompletableFuture<Outcome<U>> stage) {
+        return new AsyncOutcome<>(stage.exceptionally(thrown -> {
+            Cause rejection = causeOf(unwrap(thrown));
+            return Outcome.failure(future.getNow(null) instanceof Outcome.Failure<T> failed
+                ? Cause.all(failed.cause(), rejection)
+                : rejection);
+        }));
+    }
+
+    private static <T, U> CompletableFuture<Outcome<U>> onSuccess(
+            Outcome<T> outcome, Outcome.CheckedFunction<T, CompletableFuture<Outcome<U>>> next) {
+        if (outcome instanceof Outcome.Failure<T> failure) {
+            return CompletableFuture.completedFuture(Outcome.failure(failure.cause()));
+        }
+        return composed(next, outcome.get());
+    }
+
+    private static <T> CompletableFuture<Outcome<T>> onFailure(
+            Outcome<T> outcome, Outcome.CheckedFunction<Cause, CompletableFuture<Outcome<T>>> next) {
+        if (outcome instanceof Outcome.Failure<T> failure) {
+            return composed(next, failure.cause());
+        }
+        return CompletableFuture.completedFuture(outcome);
+    }
+
+    private static <A, U> CompletableFuture<Outcome<U>> composed(
+            Outcome.CheckedFunction<A, CompletableFuture<Outcome<U>>> next, A argument) {
+        try {
+            return next.applyChecked(argument);
+        } catch (Throwable t) {
+            return CompletableFuture.completedFuture(captured(t));
+        }
+    }
+
+    /**
+     * A side effect on the cause keeps the original cause also when it throws a fatal error, which
+     * {@code Outcome} rethrows and which is captured here.
+     */
+    private static <T> Function<Outcome<T>, Outcome<T>> observing(Function<Outcome<T>, Outcome<T>> effect) {
+        return outcome -> {
+            try {
+                return effect.apply(outcome);
+            } catch (Throwable t) {
+                return outcome instanceof Outcome.Failure<T> failure
+                    ? Outcome.failure(Cause.all(failure.cause(), causeOf(t)))
+                    : captured(t);
+            }
+        };
+    }
+
+    // --- Internal helpers: combinators ---
+
+    private static <T> ArrayList<AsyncOutcome<T>> copyOf(Iterable<AsyncOutcome<T>> asyncOutcomes) {
+        Objects.requireNonNull(asyncOutcomes, "asyncOutcomes must not be null");
+        ArrayList<AsyncOutcome<T>> inputs = new ArrayList<>();
+        for (AsyncOutcome<T> ao : asyncOutcomes) {
+            inputs.add(Objects.requireNonNull(ao, "asyncOutcomes must not contain null"));
+        }
+        return inputs;
+    }
+
+    private static <T> ArrayList<AsyncOutcome<T>> checkedInputs(AsyncOutcome<T>[] asyncOutcomes) {
         Objects.requireNonNull(asyncOutcomes, "asyncOutcomes must not be null");
         if (asyncOutcomes.length == 0) throw new IllegalArgumentException("asyncOutcomes must not be empty");
+        ArrayList<AsyncOutcome<T>> inputs = new ArrayList<>(asyncOutcomes.length);
         for (int i = 0; i < asyncOutcomes.length; i++) {
-            Objects.requireNonNull(asyncOutcomes[i], "asyncOutcomes[" + i + "] must not be null");
+            inputs.add(Objects.requireNonNull(asyncOutcomes[i], "asyncOutcomes[" + i + "] must not be null"));
         }
+        return inputs;
+    }
+
+    /** The outcomes of inputs that have all completed, in input order. */
+    private static <T> Seq<Outcome<T>> results(Collection<AsyncOutcome<T>> inputs) {
+        return List.ofAll(inputs).map(AsyncOutcome::join);
+    }
+
+    /**
+     * Completes with the first failure of any input, or with {@code combine} once all succeeded.
+     * {@code combine} may join the inputs, it runs only after all of them completed.
+     */
+    private static <R> AsyncOutcome<R> failFast(
+            Supplier<Outcome<R>> combine, Collection<? extends AsyncOutcome<?>> inputs) {
+        for (AsyncOutcome<?> input : inputs) {
+            if (input.future.getNow(null) instanceof Outcome.Failure<?> failed) {
+                return AsyncOutcome.failure(failed.cause()); // the leftmost, whatever the order of failing was
+            }
+        }
+        if (inputs.isEmpty()) {
+            return new AsyncOutcome<>(CompletableFuture.completedFuture(capture(combine)));
+        }
+        CompletableFuture<Outcome<R>> result = new CompletableFuture<>();
+        AtomicInteger remaining = new AtomicInteger(inputs.size());
+        for (AsyncOutcome<?> input : inputs) {
+            input.future.thenAccept(outcome -> {
+                if (outcome instanceof Outcome.Failure<?> failed) {
+                    result.complete(Outcome.failure(failed.cause()));
+                } else if (remaining.decrementAndGet() == 0) {
+                    result.complete(capture(combine));
+                }
+            });
+        }
+        return new AsyncOutcome<>(result);
+    }
+
+    /** Completes with {@code combine} once all inputs completed, whatever their results are. */
+    private static <R> AsyncOutcome<R> awaitAll(
+            Supplier<Outcome<R>> combine, Collection<? extends AsyncOutcome<?>> inputs) {
+        CompletableFuture<?>[] futures = inputs.stream()
+            .map((AsyncOutcome<?> input) -> input.future)
+            .toArray(CompletableFuture<?>[]::new);
+        return new AsyncOutcome<>(CompletableFuture.allOf(futures).thenApply(ignored -> capture(combine)));
+    }
+
+    private static <T> AsyncOutcome<T> raceForSuccess(Collection<AsyncOutcome<T>> inputs) {
         CompletableFuture<Outcome<T>> result = new CompletableFuture<>();
-        for (AsyncOutcome<T> ao : asyncOutcomes) {
-            ao.future.whenComplete((outcome, ignored) -> {
-                if (outcome != null) result.complete(outcome);
+        AtomicInteger remaining = new AtomicInteger(inputs.size());
+        ConcurrentLinkedQueue<Cause> failures = new ConcurrentLinkedQueue<>();
+        for (AsyncOutcome<T> input : inputs) {
+            input.future.thenAccept(outcome -> {
+                if (outcome instanceof Outcome.Failure<T> failure) {
+                    failures.add(failure.cause());
+                    if (remaining.decrementAndGet() == 0) {
+                        result.complete(capture(() -> Outcome.failure(Cause.all(failures))));
+                    }
+                } else {
+                    result.complete(outcome);
+                }
             });
         }
         return new AsyncOutcome<>(result);

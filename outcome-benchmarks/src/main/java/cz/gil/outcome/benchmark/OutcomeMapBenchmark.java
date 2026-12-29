@@ -13,7 +13,6 @@ import cz.gil.outcome.Cause;
 import cz.gil.outcome.Outcome;
 
 import java.util.concurrent.TimeUnit;
-import java.util.function.Function;
 
 @State(Scope.Benchmark)
 @BenchmarkMode(Mode.Throughput)
@@ -32,8 +31,8 @@ public class OutcomeMapBenchmark {
     @Benchmark
     public Object outcomeMapChain() {
         return successOutcome
-                .map((Function<String, String>) s -> s + "1")
-                .map((Function<String, String>) s -> s + "2")
+                .map(s -> s + "1")
+                .map(s -> s + "2")
                 .flatMap(s -> Outcome.success(s + "3"));
     }
 

@@ -7,6 +7,7 @@ import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import io.vavr.*;
@@ -15,6 +16,7 @@ import io.vavr.collection.Seq;
 import io.vavr.control.Either;
 import io.vavr.control.Option;
 import io.vavr.control.Try;
+import io.vavr.control.Validation;
 
 /**
  * A sealed result type representing either a successful value or a failure cause.
@@ -61,12 +63,13 @@ import io.vavr.control.Try;
  * <ul>
  *   <li>{@link #recover(CheckedFunction)} — maps failure cause to a success value</li>
  *   <li>{@link #recoverWith(CheckedFunction)} — maps failure cause to a new Outcome</li>
- *   <li>{@link #orElse(CheckedSupplier)} — provides an alternative Outcome on failure</li>
+ *   <li>{@link #orElse(CheckedSupplier)}, {@link #orElse(Outcome)} — provides an alternative Outcome on failure</li>
  * </ul>
  *
  * <p>Terminal operations:
  * <ul>
- *   <li>{@link #fold(CheckedFunction, CheckedFunction)} — catamorphism, applies the appropriate mapper</li>
+ *   <li>{@link #fold(Function, Function)} — catamorphism, returns the result of the matching function itself</li>
+ *   <li>{@link #causeOption()} — the failure cause as an {@code Option}, without a cast</li>
  * </ul>
  *
  * <p>Value&lt;T&gt; contract (Vavr interop):
@@ -82,10 +85,22 @@ import io.vavr.control.Try;
  * <ul>
  *   <li>{@link #toEither()} — converts to {@code Either<Cause, T>}</li>
  *   <li>{@link #toTry()} — converts to {@code Try<T>} preserving Cause via CauseException</li>
+ *   <li>{@link #toValidation()} — converts to {@code Validation<Cause, T>}</li>
  *   <li>{@link #fromEither(io.vavr.control.Either)} — creates Outcome from Either</li>
  *   <li>{@link #fromTry(io.vavr.control.Try)} — creates Outcome from Try</li>
  *   <li>{@link #fromOption(io.vavr.control.Option, Supplier)} — creates Outcome from Option</li>
  * </ul>
+ *
+ * <p>The conversions above that take no argument keep the {@link Cause}. The conversions inherited
+ * from {@link Value} that take a replacement ({@code toEither(left)}, {@code toTry(supplier)},
+ * {@code toValidation(invalid)} and their supplier forms) follow Vavr's contract: on a
+ * {@link Failure} they return the replacement and <em>drop the cause</em>. Use {@link #toEither()},
+ * {@link #toTry()} and {@link #toValidation()} to keep it.
+ *
+ * <p>Fatal throwables: an exception thrown by a user function is captured as a {@link Failure}, but
+ * {@link InterruptedException}, {@link LinkageError}, {@link VirtualMachineError} (for example
+ * {@link OutOfMemoryError}) and {@link ThreadDeath} are rethrown to the caller. {@link AsyncOutcome}
+ * differs: it captures them as a {@code Failure} too, because it has no caller to rethrow to.
  *
  * <p>Serialization (FR44, NFR15):
  * <p>{@code Success} and {@code Failure} are both {@link java.io.Serializable}. An {@code Outcome}
@@ -263,11 +278,7 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
         if (tryValue.isSuccess()) {
             return Outcome.success(tryValue.get());
         }
-        Throwable cause = tryValue.getCause();
-        if (cause instanceof CauseException ce) {
-            return Outcome.failure(ce.cause());
-        }
-        return Outcome.failure(Cause.of(cause));
+        return Outcome.failure(Cause.of(tryValue.getCause()));
     }
 
     /**
@@ -365,8 +376,9 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * in a new {@link Failure}. If this is a {@link Success}, the mapper is not invoked and
      * the original success is returned unchanged.
      *
-     * <p>If the mapper throws a non-fatal exception, it is captured as a {@link Failure}.
-     * Fatal throwables are rethrown.
+     * <p>If the mapper throws a non-fatal exception, the new exception replaces the original cause:
+     * the result is {@code Failure(Cause.of(thrown))}. Translating a cause is the purpose of this
+     * operation, so the original is not kept. Fatal throwables are rethrown.
      *
      * <pre>{@code
      * Outcome<String> fail = Outcome.failure(Cause.of("not found"));
@@ -391,8 +403,9 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * the resulting {@code Outcome} directly. If this is a {@link Success}, the mapper
      * is not invoked and the original success is returned unchanged.
      *
-     * <p>If the mapper throws a non-fatal exception, it is captured as a {@link Failure}.
-     * Fatal throwables are rethrown.
+     * <p>If the mapper throws a non-fatal exception, the new exception replaces the original cause:
+     * the result is {@code Failure(Cause.of(thrown))}. Translating a cause is the purpose of this
+     * operation, so the original is not kept. Fatal throwables are rethrown.
      *
      * <pre>{@code
      * Outcome<String> fail = Outcome.failure(Cause.of("not found"));
@@ -464,12 +477,16 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * Executes the given action with the failure cause if this is a {@link Failure},
      * returning the same outcome instance unchanged. Does nothing on {@link Success}.
      *
-     * <p>If the action throws a non-fatal exception, it is captured as a {@link Failure}.
+     * <p>If the action throws a non-fatal exception, the original cause is kept: the result is
+     * {@code Failure(Cause.all(originalCause, Cause.of(thrown)))}, original first.
      * Fatal throwables are rethrown.
      *
      * <pre>{@code
      * Outcome<String> fail = Outcome.failure(Cause.of("error"));
      * fail.peekCause(c -> System.err.println("Failed: " + c.message())); // prints "Failed: error"
+     *
+     * Outcome<String> both = fail.peekCause(c -> { throw new IOException("log full"); });
+     * // both is Failure(CompositeCause["error", "log full"])
      *
      * Outcome<String> ok = Outcome.success("hello");
      * ok.peekCause(c -> System.err.println("Failed: " + c.message())); // does nothing
@@ -485,7 +502,9 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * Executes the appropriate action based on success/failure state,
      * returning the same outcome instance unchanged.
      *
-     * <p>If the executed action throws a non-fatal exception, it is captured as a {@link Failure}.
+     * <p>If {@code successAction} throws a non-fatal exception, it is captured as a {@link Failure}.
+     * If {@code failureAction} throws one, the original cause is kept: the result is
+     * {@code Failure(Cause.all(originalCause, Cause.of(thrown)))}, original first.
      * Fatal throwables are rethrown.
      *
      * <pre>{@code
@@ -515,8 +534,9 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * Recovers from a failure by applying the mapper to the cause and wrapping the result
      * in a {@link Success}. If this is a {@link Success}, returns it unchanged.
      *
-     * <p>If the mapper throws a non-fatal exception, it is captured as a {@link Failure}.
-     * Fatal throwables are rethrown.
+     * <p>If the mapper throws a non-fatal exception, the new exception replaces the original cause:
+     * the result is {@code Failure(Cause.of(thrown))}. Translating a cause is the purpose of this
+     * operation, so the original is not kept. Fatal throwables are rethrown.
      *
      * <pre>{@code
      * Outcome<String> fail = Outcome.failure(Cause.of("not found"));
@@ -538,8 +558,9 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * Recovers from a failure by applying the mapper to the cause and returning the
      * resulting {@code Outcome}. If this is a {@link Success}, returns it unchanged.
      *
-     * <p>If the mapper throws a non-fatal exception, it is captured as a {@link Failure}.
-     * Fatal throwables are rethrown.
+     * <p>If the mapper throws a non-fatal exception, the new exception replaces the original cause:
+     * the result is {@code Failure(Cause.of(thrown))}. Translating a cause is the purpose of this
+     * operation, so the original is not kept. Fatal throwables are rethrown.
      *
      * <pre>{@code
      * Outcome<String> fail = Outcome.failure(Cause.of("not found"));
@@ -561,8 +582,9 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      * Returns an alternative outcome from the supplier if this is a {@link Failure}.
      * If this is a {@link Success}, returns it unchanged.
      *
-     * <p>If the supplier throws a non-fatal exception, it is captured as a {@link Failure}.
-     * Fatal throwables are rethrown.
+     * <p>If the supplier throws a non-fatal exception, the new exception replaces the original cause:
+     * the result is {@code Failure(Cause.of(thrown))}. Translating a cause is the purpose of this
+     * operation, so the original is not kept. Fatal throwables are rethrown.
      *
      * <pre>{@code
      * Outcome<String> fail = Outcome.failure(Cause.of("not found"));
@@ -580,35 +602,59 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      */
     Outcome<T> orElse(CheckedSupplier<? extends Outcome<? extends T>> supplier);
 
+    /**
+     * Returns the given alternative outcome if this is a {@link Failure}.
+     * If this is a {@link Success}, returns it unchanged.
+     *
+     * <p>Use this form when the alternative already exists; use {@link #orElse(CheckedSupplier)}
+     * when producing it costs something.
+     *
+     * <pre>{@code
+     * Outcome<String> fallback = Outcome.success("fallback");
+     *
+     * Outcome<String> fail = Outcome.failure(Cause.of("not found"));
+     * assert fail.orElse(fallback).get().equals("fallback");
+     *
+     * Outcome<String> ok = Outcome.success("hello");
+     * assert ok.orElse(fallback).get().equals("hello");
+     * }</pre>
+     *
+     * @param other the alternative outcome, must not be null
+     * @return {@code other}, or the original {@link Success}
+     * @throws NullPointerException if {@code other} is null
+     */
+    Outcome<T> orElse(Outcome<? extends T> other);
+
     // ---- Terminal operations ----
 
     /**
-     * Applies the appropriate mapper based on success/failure state and wraps the result
-     * in a new {@code Outcome} (catamorphism).
+     * Applies the function that matches the state and returns its result (catamorphism).
      *
-     * <p>On {@link Success}, applies {@code successMapper} to the value. On {@link Failure},
-     * applies {@code failureMapper} to the cause. The result is wrapped in a {@link Success}.
-     * If the mapper throws a non-fatal exception, it is captured as a {@link Failure}.
-     * Fatal throwables are rethrown.
+     * <p>On {@link Success}, applies {@code onSuccess} to the value. On {@link Failure}, applies
+     * {@code onFailure} to the cause. The result is the value itself, not wrapped in an
+     * {@code Outcome}.
+     *
+     * <p>{@code fold} leaves the {@code Outcome} world, so nothing is captured: an exception thrown
+     * by either function propagates to the caller unchanged. Use {@link #map(CheckedFunction)} and
+     * {@link #recover(CheckedFunction)} to keep exceptions captured.
      *
      * <pre>{@code
      * Outcome<String> ok = Outcome.success("hello");
-     * Outcome<Integer> folded = ok.fold(c -> -1, String::length);
-     * assert folded.get() == 5;
+     * int length = ok.fold(c -> -1, String::length);
+     * assert length == 5;
      *
      * Outcome<String> fail = Outcome.failure(Cause.of("error"));
-     * Outcome<Integer> foldedFail = fail.fold(c -> -1, String::length);
-     * assert foldedFail.get() == -1;
+     * String text = fail.fold(c -> "failed: " + c.message(), v -> v);
+     * assert text.equals("failed: error");
      * }</pre>
      *
-     * @param failureMapper the function to apply on failure, must not be null
-     * @param successMapper the function to apply on success, must not be null
-     * @param <R>           the type of the folded result
-     * @return a {@link Success} with the mapped value, or a {@link Failure} if the mapper throws
-     * @throws NullPointerException if {@code failureMapper} or {@code successMapper} is null
+     * @param onFailure the function to apply to the cause on failure, must not be null
+     * @param onSuccess the function to apply to the value on success, must not be null
+     * @param <R>       the type of the result
+     * @return the result of the applied function, may be null
+     * @throws NullPointerException if {@code onFailure} or {@code onSuccess} is null
      */
-    <R> Outcome<R> fold(CheckedFunction<? super Cause, ? extends R> failureMapper,
-                        CheckedFunction<? super T, ? extends R> successMapper);
+    <R> R fold(Function<? super Cause, ? extends R> onFailure, Function<? super T, ? extends R> onSuccess);
 
     // ---- State inspection ----
 
@@ -661,6 +707,27 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      */
     T get();
 
+    /**
+     * Returns the failure cause as an {@link Option}: {@code Some(cause)} for a {@link Failure},
+     * {@code None} for a {@link Success}.
+     *
+     * <p>Gives access to the cause without a cast to {@link Failure}.
+     *
+     * <pre>{@code
+     * Outcome<String> fail = Outcome.failure(Cause.of("not found"));
+     * String message = fail.causeOption().map(Cause::message).getOrElse("no error");
+     * assert message.equals("not found");
+     *
+     * Outcome<String> ok = Outcome.success("hello");
+     * assert ok.causeOption().isEmpty();
+     * }</pre>
+     *
+     * @return {@code Some(cause)} for a failure, {@code None} for a success
+     */
+    default Option<Cause> causeOption() {
+        return this instanceof Failure<T> failure ? Option.some(failure.cause()) : Option.none();
+    }
+
     // ---- Conversions ----
 
     /**
@@ -707,6 +774,25 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
     Try<T> toTry();
 
     /**
+     * Converts this {@code Outcome} to a Vavr {@link Validation}.
+     *
+     * <p>{@code Success(v)} becomes {@code Valid(v)}, {@code Failure(c)} becomes {@code Invalid(c)}.
+     *
+     * <pre>{@code
+     * Outcome<String> ok = Outcome.success("hello");
+     * Validation<Cause, String> valid = ok.toValidation();
+     * assert valid.isValid();
+     *
+     * Outcome<String> fail = Outcome.failure(Cause.of("error"));
+     * Validation<Cause, String> invalid = fail.toValidation();
+     * assert invalid.getError().message().equals("error");
+     * }</pre>
+     *
+     * @return {@code Valid(value)} for Success, {@code Invalid(cause)} for Failure
+     */
+    Validation<Cause, T> toValidation();
+
+    /**
      * Lifts this {@code Outcome<T>} into an already-completed {@code AsyncOutcome<T>}.
      *
      * <p>{@code Success(v)} lifts to an already-completed {@code AsyncOutcome} containing
@@ -733,6 +819,8 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      *
      * <p>The outcome is produced on the specified executor thread. This is useful for
      * integrating sync results into an async pipeline with a specific threading context.
+     * If the executor rejects the task, nothing is thrown here: the result is
+     * {@code Failure(Cause.of(rejection))}.
      *
      * <pre>{@code
      * Executor pool = Executors.newFixedThreadPool(4);
@@ -1470,13 +1558,19 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
     /**
      * A supplier that may throw checked exceptions.
      *
-     * <p>Used by {@link Outcome#of(CheckedSupplier)} to safely capture computations
-     * that may throw.
+     * <p>Used by {@link Outcome#of(CheckedSupplier)} and {@link Outcome#orElse(CheckedSupplier)}
+     * to safely capture computations that may throw. It is a {@link Supplier}, so it can be passed
+     * to any API that takes one.
+     *
+     * <pre>{@code
+     * Outcome.CheckedSupplier<String> read = () -> Files.readString(Path.of("data.txt"));
+     * Outcome<String> content = Outcome.of(read);
+     * }</pre>
      *
      * @param <T> the type of the result
      */
     @FunctionalInterface
-    interface CheckedSupplier<T> {
+    interface CheckedSupplier<T> extends Supplier<T> {
 
         /**
          * Gets a result, possibly throwing a checked exception.
@@ -1484,7 +1578,22 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
          * @return the result
          * @throws Throwable if unable to compute the result
          */
-        T get() throws Throwable;
+        T getChecked() throws Throwable;
+
+        /**
+         * Delegates to {@link #getChecked()}. An exception is rethrown unwrapped, even a checked
+         * one that this method does not declare.
+         *
+         * @return the result
+         */
+        @Override
+        default T get() {
+            try {
+                return getChecked();
+            } catch (Throwable t) {
+                throw Outcome.<RuntimeException>sneakyThrow(t);
+            }
+        }
     }
 
     /**
@@ -1492,13 +1601,20 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      *
      * <p>Used by {@link Outcome#map(CheckedFunction)}, {@link Outcome#flatMap(CheckedFunction)},
      * {@link Outcome#mapCause(CheckedFunction)}, and {@link Outcome#flatMapCause(CheckedFunction)}
-     * to safely capture transformations that may throw.
+     * to safely capture transformations that may throw. It is a {@link Function}, so it can be
+     * passed to any API that takes one, and a lambda given to {@code map} always selects the
+     * checked overload.
+     *
+     * <pre>{@code
+     * Outcome.CheckedFunction<Path, String> read = Files::readString;
+     * Outcome<String> content = Outcome.success(Path.of("data.txt")).map(read);
+     * }</pre>
      *
      * @param <T> the type of the input
      * @param <R> the type of the result
      */
     @FunctionalInterface
-    interface CheckedFunction<T, R> {
+    interface CheckedFunction<T, R> extends Function<T, R> {
 
         /**
          * Applies this function to the given argument, possibly throwing a checked exception.
@@ -1507,7 +1623,23 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
          * @return the result
          * @throws Throwable if unable to compute the result
          */
-        R apply(T value) throws Throwable;
+        R applyChecked(T value) throws Throwable;
+
+        /**
+         * Delegates to {@link #applyChecked(Object)}. An exception is rethrown unwrapped, even a
+         * checked one that this method does not declare.
+         *
+         * @param value the input value
+         * @return the result
+         */
+        @Override
+        default R apply(T value) {
+            try {
+                return applyChecked(value);
+            } catch (Throwable t) {
+                throw Outcome.<RuntimeException>sneakyThrow(t);
+            }
+        }
     }
 
     /**
@@ -1515,12 +1647,18 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      *
      * <p>Used by {@link Outcome#peek(CheckedConsumer)}, {@link Outcome#peekCause(CheckedConsumer)},
      * and {@link Outcome#tap(CheckedConsumer, CheckedConsumer)} to safely execute side-effect
-     * actions that may throw.
+     * actions that may throw. It is a {@link Consumer}, so it can be passed to any API that takes
+     * one, and a lambda given to {@code peek} always selects the checked overload.
+     *
+     * <pre>{@code
+     * Outcome.CheckedConsumer<String> write = s -> Files.writeString(Path.of("out.txt"), s);
+     * Outcome<String> written = Outcome.success("hello").peek(write);
+     * }</pre>
      *
      * @param <T> the type of the input
      */
     @FunctionalInterface
-    interface CheckedConsumer<T> {
+    interface CheckedConsumer<T> extends Consumer<T> {
 
         /**
          * Performs an action on the given value, possibly throwing a checked exception.
@@ -1528,19 +1666,41 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
          * @param value the input value
          * @throws Throwable if unable to perform the action
          */
-        void accept(T value) throws Throwable;
+        void acceptChecked(T value) throws Throwable;
+
+        /**
+         * Delegates to {@link #acceptChecked(Object)}. An exception is rethrown unwrapped, even a
+         * checked one that this method does not declare.
+         *
+         * @param value the input value
+         */
+        @Override
+        default void accept(T value) {
+            try {
+                acceptChecked(value);
+            } catch (Throwable t) {
+                throw Outcome.<RuntimeException>sneakyThrow(t);
+            }
+        }
     }
 
     /**
      * A predicate that may throw checked exceptions.
      *
      * <p>Used by {@link Outcome#filter(CheckedPredicate, Supplier)} to safely test
-     * conditions that may throw.
+     * conditions that may throw. It is a {@link Predicate}, so it can be passed to any API that
+     * takes one.
+     *
+     * <pre>{@code
+     * Outcome.CheckedPredicate<Path> notEmpty = p -> Files.size(p) > 0;
+     * Outcome<Path> file = Outcome.success(Path.of("data.txt"))
+     *     .filter(notEmpty, () -> Cause.of("file is empty"));
+     * }</pre>
      *
      * @param <T> the type of the input
      */
     @FunctionalInterface
-    interface CheckedPredicate<T> {
+    interface CheckedPredicate<T> extends Predicate<T> {
 
         /**
          * Tests the given value, possibly throwing a checked exception.
@@ -1549,7 +1709,23 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
          * @return {@code true} if the value matches, {@code false} otherwise
          * @throws Throwable if unable to evaluate the predicate
          */
-        boolean test(T value) throws Throwable;
+        boolean testChecked(T value) throws Throwable;
+
+        /**
+         * Delegates to {@link #testChecked(Object)}. An exception is rethrown unwrapped, even a
+         * checked one that this method does not declare.
+         *
+         * @param value the input value
+         * @return {@code true} if the value matches, {@code false} otherwise
+         */
+        @Override
+        default boolean test(T value) {
+            try {
+                return testChecked(value);
+            } catch (Throwable t) {
+                throw Outcome.<RuntimeException>sneakyThrow(t);
+            }
+        }
     }
 
     // ---- Internal helpers ----
@@ -1570,9 +1746,10 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
 
     /**
      * Rethrows any throwable without declaring it, bypassing checked exception rules.
+     * Never returns; the declared return type lets a caller write {@code throw sneakyThrow(t)}.
      */
     @SuppressWarnings("unchecked")
-    private static <E extends Throwable> void sneakyThrow(Throwable t) throws E {
+    private static <E extends Throwable> E sneakyThrow(Throwable t) throws E {
         throw (E) t;
     }
 
@@ -1627,6 +1804,11 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
         }
 
         @Override
+        public Validation<Cause, T> toValidation() {
+            return Validation.valid(value);
+        }
+
+        @Override
         public AsyncOutcome<T> toAsync() {
             return AsyncOutcome.success(value);
         }
@@ -1670,7 +1852,7 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
         public <U> Outcome<U> flatMap(CheckedFunction<? super T, ? extends Outcome<? extends U>> mapper) {
             Objects.requireNonNull(mapper, "mapper must not be null");
             try {
-                return Outcome.narrow(mapper.apply(value));
+                return Outcome.narrow(Objects.requireNonNull(mapper.apply(value), "mapper returned null Outcome"));
             } catch (Throwable t) {
                 if (isFatal(t)) {
                     sneakyThrow(t);
@@ -1697,7 +1879,11 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
             Objects.requireNonNull(predicate, "predicate must not be null");
             Objects.requireNonNull(causeSupplier, "causeSupplier must not be null");
             try {
-                return predicate.test(value) ? this : Outcome.failure(causeSupplier.get());
+                if (predicate.test(value)) {
+                    return this;
+                }
+                return Outcome.failure(
+                        Objects.requireNonNull(causeSupplier.get(), "causeSupplier returned null Cause"));
             } catch (Throwable t) {
                 if (isFatal(t)) {
                     sneakyThrow(t);
@@ -1776,20 +1962,18 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
             return this;
         }
 
-        @SuppressWarnings("java:S1181")
         @Override
-        public <R> Outcome<R> fold(CheckedFunction<? super Cause, ? extends R> failureMapper,
-                                   CheckedFunction<? super T, ? extends R> successMapper) {
-            Objects.requireNonNull(failureMapper, "failureMapper must not be null");
-            Objects.requireNonNull(successMapper, "successMapper must not be null");
-            try {
-                return Outcome.success(successMapper.apply(value));
-            } catch (Throwable t) {
-                if (isFatal(t)) {
-                    sneakyThrow(t);
-                }
-                return Outcome.failure(Cause.of(t));
-            }
+        public Outcome<T> orElse(Outcome<? extends T> other) {
+            Objects.requireNonNull(other, "other must not be null");
+            return this;
+        }
+
+        @Override
+        public <R> R fold(Function<? super Cause, ? extends R> onFailure,
+                          Function<? super T, ? extends R> onSuccess) {
+            Objects.requireNonNull(onFailure, "onFailure must not be null");
+            Objects.requireNonNull(onSuccess, "onSuccess must not be null");
+            return onSuccess.apply(value);
         }
     }
 
@@ -1849,6 +2033,11 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
         }
 
         @Override
+        public Validation<Cause, T> toValidation() {
+            return Validation.invalid(cause);
+        }
+
+        @Override
         public AsyncOutcome<T> toAsync() {
             return AsyncOutcome.failure(cause);
         }
@@ -1885,7 +2074,7 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
         public Outcome<T> mapCause(CheckedFunction<? super Cause, ? extends Cause> mapper) {
             Objects.requireNonNull(mapper, "mapper must not be null");
             try {
-                return Outcome.failure(mapper.apply(cause));
+                return Outcome.failure(Objects.requireNonNull(mapper.apply(cause), "mapper returned null Cause"));
             } catch (Throwable t) {
                 if (isFatal(t)) {
                     sneakyThrow(t);
@@ -1899,7 +2088,7 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
         public Outcome<T> flatMapCause(CheckedFunction<? super Cause, ? extends Outcome<? extends T>> mapper) {
             Objects.requireNonNull(mapper, "mapper must not be null");
             try {
-                return Outcome.narrow(mapper.apply(cause));
+                return Outcome.narrow(Objects.requireNonNull(mapper.apply(cause), "mapper returned null Outcome"));
             } catch (Throwable t) {
                 if (isFatal(t)) {
                     sneakyThrow(t);
@@ -1938,7 +2127,7 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
                 if (isFatal(t)) {
                     sneakyThrow(t);
                 }
-                return Outcome.failure(Cause.of(t));
+                return Outcome.failure(Cause.all(cause, Cause.of(t)));
             }
         }
 
@@ -1954,7 +2143,7 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
                 if (isFatal(t)) {
                     sneakyThrow(t);
                 }
-                return Outcome.failure(Cause.of(t));
+                return Outcome.failure(Cause.all(cause, Cause.of(t)));
             }
         }
 
@@ -1977,7 +2166,7 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
         public Outcome<T> recoverWith(CheckedFunction<? super Cause, ? extends Outcome<? extends T>> mapper) {
             Objects.requireNonNull(mapper, "mapper must not be null");
             try {
-                return Outcome.narrow(mapper.apply(cause));
+                return Outcome.narrow(Objects.requireNonNull(mapper.apply(cause), "mapper returned null Outcome"));
             } catch (Throwable t) {
                 if (isFatal(t)) {
                     sneakyThrow(t);
@@ -1991,7 +2180,7 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
         public Outcome<T> orElse(CheckedSupplier<? extends Outcome<? extends T>> supplier) {
             Objects.requireNonNull(supplier, "supplier must not be null");
             try {
-                return Outcome.narrow(supplier.get());
+                return Outcome.narrow(Objects.requireNonNull(supplier.get(), "supplier returned null Outcome"));
             } catch (Throwable t) {
                 if (isFatal(t)) {
                     sneakyThrow(t);
@@ -2000,20 +2189,18 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
             }
         }
 
-        @SuppressWarnings("java:S1181")
         @Override
-        public <R> Outcome<R> fold(CheckedFunction<? super Cause, ? extends R> failureMapper,
-                                   CheckedFunction<? super T, ? extends R> successMapper) {
-            Objects.requireNonNull(failureMapper, "failureMapper must not be null");
-            Objects.requireNonNull(successMapper, "successMapper must not be null");
-            try {
-                return Outcome.success(failureMapper.apply(cause));
-            } catch (Throwable t) {
-                if (isFatal(t)) {
-                    sneakyThrow(t);
-                }
-                return Outcome.failure(Cause.of(t));
-            }
+        public Outcome<T> orElse(Outcome<? extends T> other) {
+            Objects.requireNonNull(other, "other must not be null");
+            return Outcome.narrow(other);
+        }
+
+        @Override
+        public <R> R fold(Function<? super Cause, ? extends R> onFailure,
+                          Function<? super T, ? extends R> onSuccess) {
+            Objects.requireNonNull(onFailure, "onFailure must not be null");
+            Objects.requireNonNull(onSuccess, "onSuccess must not be null");
+            return onFailure.apply(cause);
         }
     }
 }

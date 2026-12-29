@@ -393,7 +393,7 @@ class OutcomeTest {
         AssertionError error = new AssertionError("assertion failed");
         Outcome<String> outcome = Outcome.success("hello");
 
-        Outcome<String> result = outcome.map((Outcome.CheckedFunction<String, String>) v -> { throw error; });
+        Outcome<String> result = outcome.map(v -> { throw error; });
 
         assertThat(result).isInstanceOf(Failure.class);
         Cause cause = ((Failure<String>) result).cause();
@@ -416,10 +416,10 @@ class OutcomeTest {
         Outcome<String> success = Outcome.success("hello");
         Outcome<String> failure = Outcome.failure(Cause.of("error"));
 
-        assertThatThrownBy(() -> success.map((Outcome.CheckedFunction<String, String>) null))
+        assertThatThrownBy(() -> success.map(null))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessageContaining("mapper must not be null");
-        assertThatThrownBy(() -> failure.map((Outcome.CheckedFunction<String, String>) null))
+        assertThatThrownBy(() -> failure.map(null))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessageContaining("mapper must not be null");
     }
@@ -833,10 +833,10 @@ class OutcomeTest {
         Outcome<String> success = Outcome.success("hello");
         Outcome<String> failure = Outcome.failure(Cause.of("error"));
 
-        assertThatThrownBy(() -> success.peek((Outcome.CheckedConsumer<String>) null))
+        assertThatThrownBy(() -> success.peek(null))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessageContaining("action must not be null");
-        assertThatThrownBy(() -> failure.peek((Outcome.CheckedConsumer<String>) null))
+        assertThatThrownBy(() -> failure.peek(null))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessageContaining("action must not be null");
     }
@@ -872,13 +872,14 @@ class OutcomeTest {
     @Test
     void shouldCaptureExceptionWhenPeekCauseActionThrows() {
         RuntimeException ex = new RuntimeException("action failed");
-        Outcome<String> outcome = Outcome.failure(Cause.of("error"));
+        Cause original = Cause.of("error");
+        Outcome<String> outcome = Outcome.failure(original);
 
         Outcome<String> result = outcome.peekCause(c -> { throw ex; });
 
         assertThat(result).isInstanceOf(Failure.class);
-        assertThat(((Failure<String>) result).cause()).isInstanceOf(Cause.ExceptionalCause.class);
-        assertThat(((Cause.ExceptionalCause) ((Failure<String>) result).cause()).throwable()).isSameAs(ex);
+        assertThat(((CompositeCause) ((Failure<String>) result).cause()).causes())
+                .containsExactly(original, Cause.of(ex));
     }
 
     @Test
@@ -968,12 +969,14 @@ class OutcomeTest {
     @Test
     void shouldCaptureExceptionWhenTapFailureActionThrows() {
         RuntimeException ex = new RuntimeException("action failed");
-        Outcome<String> outcome = Outcome.failure(Cause.of("error"));
+        Cause original = Cause.of("error");
+        Outcome<String> outcome = Outcome.failure(original);
 
         Outcome<String> result = outcome.tap(v -> {}, c -> { throw ex; });
 
         assertThat(result).isInstanceOf(Failure.class);
-        assertThat(((Cause.ExceptionalCause) ((Failure<String>) result).cause()).throwable()).isSameAs(ex);
+        assertThat(((CompositeCause) ((Failure<String>) result).cause()).causes())
+                .containsExactly(original, Cause.of(ex));
     }
 
     @Test
@@ -1220,10 +1223,10 @@ class OutcomeTest {
         Outcome<String> success = Outcome.success("hello");
         Outcome<String> failure = Outcome.failure(Cause.of("error"));
 
-        assertThatThrownBy(() -> success.orElse(null))
+        assertThatThrownBy(() -> success.orElse((Outcome.CheckedSupplier<Outcome<String>>) null))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessageContaining("supplier must not be null");
-        assertThatThrownBy(() -> failure.orElse(null))
+        assertThatThrownBy(() -> failure.orElse((Outcome.CheckedSupplier<Outcome<String>>) null))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessageContaining("supplier must not be null");
     }
@@ -1255,72 +1258,61 @@ class OutcomeTest {
     void shouldApplySuccessMapperWhenFoldOnSuccess() {
         Outcome<String> outcome = Outcome.success("hello");
 
-        Outcome<Integer> folded = outcome.fold(c -> -1, String::length);
+        Integer folded = outcome.fold(c -> -1, String::length);
 
-        assertThat(folded).isInstanceOf(Success.class);
-        assertThat(folded.get()).isEqualTo(5);
+        assertThat(folded).isEqualTo(5);
     }
 
     @Test
     void shouldApplyFailureMapperWhenFoldOnFailure() {
         Outcome<String> outcome = Outcome.failure(Cause.of("error"));
 
-        Outcome<Integer> folded = outcome.fold(c -> -1, String::length);
+        Integer folded = outcome.fold(c -> -1, String::length);
 
-        assertThat(folded).isInstanceOf(Success.class);
-        assertThat(folded.get()).isEqualTo(-1);
+        assertThat(folded).isEqualTo(-1);
     }
 
     @Test
-    void shouldWrapNullWhenFoldSuccessMapperReturnsNull() {
+    void shouldReturnNullWhenFoldSuccessMapperReturnsNull() {
         Outcome<String> outcome = Outcome.success("hello");
 
-        Outcome<Object> folded = outcome.fold(c -> null, v -> null);
+        Object folded = outcome.fold(c -> null, v -> null);
 
-        assertThat(folded).isInstanceOf(Success.class);
-        assertThat(folded.get()).isNull();
+        assertThat(folded).isNull();
     }
 
     @Test
-    void shouldWrapNullWhenFoldFailureMapperReturnsNull() {
+    void shouldReturnNullWhenFoldFailureMapperReturnsNull() {
         Outcome<String> outcome = Outcome.failure(Cause.of("error"));
 
-        Outcome<Object> folded = outcome.fold(c -> null, v -> null);
+        Object folded = outcome.fold(c -> null, v -> null);
 
-        assertThat(folded).isInstanceOf(Success.class);
-        assertThat(folded.get()).isNull();
+        assertThat(folded).isNull();
     }
 
     @Test
     void shouldFoldSuccessWithNullValue() {
         Outcome<String> outcome = Outcome.success(null);
 
-        Outcome<String> folded = outcome.fold(c -> "failure", v -> "was null: " + v);
+        String folded = outcome.fold(c -> "failure", v -> "was null: " + v);
 
-        assertThat(folded).isInstanceOf(Success.class);
-        assertThat(folded.get()).isEqualTo("was null: null");
+        assertThat(folded).isEqualTo("was null: null");
     }
 
     @Test
-    void shouldCaptureExceptionWhenFoldSuccessMapperThrows() {
+    void shouldPropagateExceptionWhenFoldSuccessMapperThrows() {
         RuntimeException ex = new RuntimeException("mapper failed");
         Outcome<String> outcome = Outcome.success("hello");
 
-        Outcome<Integer> folded = outcome.fold(c -> -1, v -> { throw ex; });
-
-        assertThat(folded).isInstanceOf(Failure.class);
-        assertThat(((Cause.ExceptionalCause) ((Failure<Integer>) folded).cause()).throwable()).isSameAs(ex);
+        assertThatThrownBy(() -> outcome.fold(c -> -1, v -> { throw ex; })).isSameAs(ex);
     }
 
     @Test
-    void shouldCaptureExceptionWhenFoldFailureMapperThrows() {
+    void shouldPropagateExceptionWhenFoldFailureMapperThrows() {
         RuntimeException ex = new RuntimeException("mapper failed");
         Outcome<String> outcome = Outcome.failure(Cause.of("error"));
 
-        Outcome<Integer> folded = outcome.fold(c -> { throw ex; }, String::length);
-
-        assertThat(folded).isInstanceOf(Failure.class);
-        assertThat(((Cause.ExceptionalCause) ((Failure<Integer>) folded).cause()).throwable()).isSameAs(ex);
+        assertThatThrownBy(() -> outcome.fold(c -> { throw ex; }, String::length)).isSameAs(ex);
     }
 
     @Test
@@ -1328,7 +1320,7 @@ class OutcomeTest {
         InterruptedException ex = new InterruptedException("interrupted");
         Outcome<String> outcome = Outcome.success("hello");
 
-        assertThatThrownBy(() -> outcome.fold(c -> -1, v -> { throw ex; }))
+        assertThatThrownBy(() -> outcome.fold(c -> -1, (Outcome.CheckedFunction<String, Integer>) v -> { throw ex; }))
                 .isSameAs(ex);
     }
 
@@ -1337,7 +1329,7 @@ class OutcomeTest {
         InterruptedException ex = new InterruptedException("interrupted");
         Outcome<String> outcome = Outcome.failure(Cause.of("error"));
 
-        assertThatThrownBy(() -> outcome.fold(c -> { throw ex; }, String::length))
+        assertThatThrownBy(() -> outcome.fold((Outcome.CheckedFunction<Cause, Integer>) c -> { throw ex; }, String::length))
                 .isSameAs(ex);
     }
 
@@ -1348,10 +1340,10 @@ class OutcomeTest {
 
         assertThatThrownBy(() -> success.fold(null, v -> v))
                 .isInstanceOf(NullPointerException.class)
-                .hasMessageContaining("failureMapper must not be null");
+                .hasMessageContaining("onFailure must not be null");
         assertThatThrownBy(() -> failure.fold(null, v -> v))
                 .isInstanceOf(NullPointerException.class)
-                .hasMessageContaining("failureMapper must not be null");
+                .hasMessageContaining("onFailure must not be null");
     }
 
     @Test
@@ -1361,10 +1353,10 @@ class OutcomeTest {
 
         assertThatThrownBy(() -> success.fold(c -> "x", null))
                 .isInstanceOf(NullPointerException.class)
-                .hasMessageContaining("successMapper must not be null");
+                .hasMessageContaining("onSuccess must not be null");
         assertThatThrownBy(() -> failure.fold(c -> "x", null))
                 .isInstanceOf(NullPointerException.class)
-                .hasMessageContaining("successMapper must not be null");
+                .hasMessageContaining("onSuccess must not be null");
     }
 
     // --- Task 2.4: Value<T> contract and type conversions ---

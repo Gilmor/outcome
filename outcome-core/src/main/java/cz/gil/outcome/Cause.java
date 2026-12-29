@@ -2,6 +2,7 @@ package cz.gil.outcome;
 
 import java.io.Serializable;
 import java.util.Objects;
+import java.util.Optional;
 
 import io.vavr.collection.Seq;
 import io.vavr.collection.Vector;
@@ -40,6 +41,25 @@ public interface Cause extends Serializable {
      * @return non-null error message
      */
     String message();
+
+    /**
+     * Returns the throwable behind this cause, if there is exactly one.
+     *
+     * <p>Empty by default. {@link ExceptionalCause} returns its throwable; {@link CompositeCause}
+     * is empty, because it may hold several (ask its {@link CompositeCause#causes() causes}).
+     * A custom cause that carries an exception may override this method.
+     *
+     * <pre>{@code
+     * IOException io = new IOException("disk full");
+     * assert Cause.of(io).exception().get() == io;
+     * assert Cause.of("not found").exception().isEmpty();
+     * }</pre>
+     *
+     * @return the underlying throwable, or an empty {@code Optional}
+     */
+    default Optional<Throwable> exception() {
+        return Optional.empty();
+    }
 
     /**
      * Converts this {@code Cause} into a {@link CauseException} for use in
@@ -89,6 +109,11 @@ public interface Cause extends Serializable {
      * Creates a cause that wraps an exception, using the throwable's message
      * (or class name as fallback) as the cause message.
      *
+     * <p>A {@link CauseException} only carries a {@code Cause} through an exception-based API, so
+     * the original {@code Cause} it carries is returned, the same instance. An
+     * {@link Outcome} converted to a {@code Try} or a {@code CompletionStage} and back keeps its cause.
+     * Other wrapping exceptions are not unwrapped.
+     *
      * <pre>{@code
      * Cause cause = Cause.of(new IOException("disk full"));
      * assert cause.message().equals("disk full");
@@ -96,14 +121,22 @@ public interface Cause extends Serializable {
      * // When throwable has no message, class name is used
      * Cause npe = Cause.of(new NullPointerException());
      * assert npe.message().equals("java.lang.NullPointerException");
+     *
+     * // A CauseException gives back the cause it carries
+     * Cause original = Cause.of("not found");
+     * assert Cause.of(original.toException()) == original;
      * }</pre>
      *
      * @param throwable the underlying throwable, must not be null
-     * @return an {@link ExceptionalCause} wrapping the throwable
+     * @return an {@link ExceptionalCause} wrapping the throwable, or the {@code Cause} carried by a
+     *         {@link CauseException}
      * @throws NullPointerException if {@code throwable} is null
      */
     static Cause of(Throwable throwable) {
         Objects.requireNonNull(throwable, "throwable must not be null");
+        if (throwable instanceof CauseException carrier) {
+            return carrier.cause();
+        }
         String msg = throwable.getMessage();
         String message = msg != null ? msg : throwable.getClass().getName();
         return new ExceptionalCause(message, throwable);
@@ -227,6 +260,16 @@ public interface Cause extends Serializable {
         public ExceptionalCause {
             Objects.requireNonNull(message, "message must not be null");
             Objects.requireNonNull(throwable, "throwable must not be null");
+        }
+
+        /**
+         * Returns the wrapped throwable, never empty.
+         *
+         * @return the underlying throwable
+         */
+        @Override
+        public Optional<Throwable> exception() {
+            return Optional.of(throwable);
         }
     }
 }
