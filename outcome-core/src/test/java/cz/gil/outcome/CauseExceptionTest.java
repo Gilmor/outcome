@@ -5,6 +5,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 
@@ -212,6 +216,73 @@ class CauseExceptionTest {
 
         assertThat(ex.toString()).contains("CauseException");
         assertThat(ex.toString()).contains("something broke");
+    }
+
+    // --- causes written by users ---
+
+    /** A custom cause; a null supplier result means "throws". */
+    private record Custom(String text, java.util.function.Supplier<Optional<Throwable>> behind) implements Cause {
+        @Override public String message() {
+            if (text == null) throw new IllegalStateException("message throws");
+            return text;
+        }
+
+        @Override public Optional<Throwable> exception() {
+            return behind.get();
+        }
+
+        @Override public String toString() {
+            return "Custom";
+        }
+    }
+
+    @Test
+    void shouldChainTheExceptionOfACustomCause() {
+        IOException io = new IOException("io");
+
+        assertThat(new Custom("m", () -> Optional.of(io)).toException()).hasCause(io);
+        assertThat(new Custom("m", Optional::empty).toException()).hasNoCause();
+    }
+
+    @Test
+    void shouldSurviveACustomCauseWithABrokenException() {
+        Cause throwing = new Custom("m", () -> { throw new IllegalStateException("exception throws"); });
+        Cause returnsNull = new Custom("m", () -> null);
+
+        assertThat(throwing.toException()).hasNoCause().hasMessage("m");
+        assertThat(returnsNull.toException()).hasNoCause().hasMessage("m");
+    }
+
+    @Test
+    void shouldCarryACauseWhoseMessageThrows() {
+        IOException io = new IOException("io");
+        Cause broken = new Custom(null, () -> Optional.of(io));
+
+        CauseException ex = broken.toException();
+
+        assertThat(ex.cause()).isSameAs(broken);
+        assertThat(ex).hasMessage(Custom.class.getName()).hasCause(io)
+            .hasToString("CauseException(" + Custom.class.getName() + ")");
+        assertThat(Outcome.fromTry(Outcome.failure(broken).toTry()).causeOption().get()).isSameAs(broken);
+    }
+
+    @Test
+    void shouldFailTheStageWithTheOriginalCauseWhenItsMessageThrows() {
+        Cause broken = new Custom(null, Optional::empty);
+        AsyncOutcome.Promise<String> later = AsyncOutcome.promise();
+
+        for (AsyncOutcome<String> ao : java.util.List.of(later.outcome(), AsyncOutcome.<String>failure(broken))) {
+            CompletableFuture<String> stage = ao.toCompletionStage().toCompletableFuture();
+            CompletableFuture<String> derived = stage.thenApply(v -> v);
+            later.fail(broken);
+
+            for (CompletableFuture<String> failed : java.util.List.of(stage, derived)) {
+                assertThatThrownBy(() -> failed.get(5, TimeUnit.SECONDS))
+                    .isInstanceOfSatisfying(ExecutionException.class, e -> assertThat(e.getCause())
+                        .isInstanceOfSatisfying(CauseException.class, c -> assertThat(c.cause()).isSameAs(broken)));
+            }
+            assertThat(AsyncOutcome.of(derived).join().causeOption().get()).isSameAs(broken);
+        }
     }
 
     @SuppressWarnings("unchecked")

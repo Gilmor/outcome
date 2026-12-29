@@ -47,7 +47,8 @@ public interface Cause extends Serializable {
      *
      * <p>Empty by default. {@link ExceptionalCause} returns its throwable; {@link CompositeCause}
      * is empty, because it may hold several (ask its {@link CompositeCause#causes() causes}).
-     * A custom cause that carries an exception may override this method.
+     * A custom cause that carries an exception may override this method; {@link #toException()} then
+     * keeps it as the {@link Throwable#getCause() cause} of the exception.
      *
      * <pre>{@code
      * IOException io = new IOException("disk full");

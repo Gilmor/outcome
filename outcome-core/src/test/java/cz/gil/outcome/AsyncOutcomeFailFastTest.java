@@ -8,6 +8,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -246,7 +249,83 @@ class AsyncOutcomeFailFastTest {
         }
     }
 
+    /** The same order in both APIs, whether the function throws, returns null or returns a failure. */
+    @Test
+    void shouldKeepCausesOfTraverseAccumulatingInInputOrder() {
+        Seq<String> sync = messages(Outcome.traverseAccumulating(List.range(0, 6), i -> i % 3 == 0
+            ? Outcome.failure(Cause.of("returned " + i)) : thrownOrNull(i)));
+        ArrayList<Integer> started = new ArrayList<>();
+        Seq<String> async = messages(AsyncOutcome.<Integer, String>traverseAccumulating(List.range(0, 6), i -> {
+            started.add(i);
+            return i % 3 == 0 ? AsyncOutcome.failure(Cause.of("returned " + i)) : thrownOrNull(i);
+        }).join(WAIT));
+
+        assertThat(sync).containsExactly("returned 0", "thrown 1", "mapper returned null Outcome",
+            "returned 3", "thrown 4", "mapper returned null Outcome");
+        assertThat(async).containsExactly("returned 0", "thrown 1", "mapper returned null AsyncOutcome",
+            "returned 3", "thrown 4", "mapper returned null AsyncOutcome");
+        assertThat(started).containsExactly(0, 1, 2, 3, 4, 5);
+    }
+
+    private static <R> R thrownOrNull(int i) {
+        if (i % 3 == 1) throw new IllegalStateException("thrown " + i);
+        return null;
+    }
+
+    private static Seq<String> messages(Outcome<?> outcome) {
+        return ((CompositeCause) outcome.causeOption().get()).causes().map(Cause::message);
+    }
+
     // --- races ---
+
+    @Test
+    void shouldKeepAllCausesOfFirstSuccessInInputOrder() {
+        Inputs inputs = new Inputs(3);
+        AsyncOutcome<String> result = AsyncOutcome.firstSuccess(inputs.outcomes);
+
+        inputs.fail(2, Cause.of("c"));
+        inputs.fail(0, Cause.of("a"));
+        assertThat(result.isDone()).isFalse();
+        inputs.fail(1, Cause.of("b"));
+
+        assertThat(messages(result.join(WAIT))).containsExactly("a", "b", "c");
+    }
+
+    /** Inputs that settle at the same moment on several threads. */
+    @Test
+    void shouldNotLoseAnythingWhenInputsSettleAtOnce() throws Exception {
+        int threads = 2;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            for (int round = 0; round < 20_000; round++) {
+                int winner = round % (2 * threads); // in half of the rounds nobody wins
+                java.util.List<AsyncOutcome.Promise<Integer>> promises =
+                    Stream.generate(AsyncOutcome::<Integer>promise).limit(threads).toList();
+                java.util.List<AsyncOutcome<Integer>> inputs =
+                    promises.stream().map(AsyncOutcome.Promise::outcome).toList();
+                AsyncOutcome<Integer> first = AsyncOutcome.firstSuccess(inputs);
+                AsyncOutcome<Seq<Integer>> all = AsyncOutcome.sequence(inputs);
+                AtomicInteger ready = new AtomicInteger(threads);
+                for (int i = 0; i < threads; i++) {
+                    int n = i;
+                    pool.execute(() -> {
+                        ready.decrementAndGet();
+                        while (ready.get() > 0) Thread.onSpinWait();
+                        if (n == winner) promises.get(n).succeed(n); else promises.get(n).fail(Cause.of("e" + n));
+                    });
+                }
+
+                if (winner < threads) {
+                    assertThat(first.join(WAIT)).isEqualTo(Outcome.success(winner));
+                } else {
+                    assertThat(messages(first.join(WAIT))).containsExactlyInAnyOrder("e0", "e1");
+                }
+                assertThat(causeOf(all).message()).matches("e[01]");
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("races")

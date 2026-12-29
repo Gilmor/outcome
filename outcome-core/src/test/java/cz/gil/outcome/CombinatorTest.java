@@ -252,6 +252,19 @@ class CombinatorTest {
     }
 
     @Test
+    void shouldCaptureNullOutcomeFromMapperInTraverse() {
+        java.util.ArrayList<Integer> mapped = new java.util.ArrayList<>();
+        Outcome<Seq<String>> result = Outcome.traverse(List.of(1, 2, 3), i -> {
+            mapped.add(i);
+            return i == 2 ? null : Outcome.success("v" + i);
+        });
+
+        assertThat(result.causeOption().get().exception().get())
+            .isInstanceOf(NullPointerException.class).hasMessage("mapper returned null Outcome");
+        assertThat(mapped).containsExactly(1, 2);
+    }
+
+    @Test
     void shouldReturnEmptySeqForEmptyTraverseInput() {
         Outcome<Seq<Integer>> result = Outcome.traverse(
             List.<String>empty(),

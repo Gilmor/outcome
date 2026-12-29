@@ -97,6 +97,20 @@ import io.vavr.control.Validation;
  * {@link Failure} they return the replacement and <em>drop the cause</em>. Use {@link #toEither()},
  * {@link #toTry()} and {@link #toValidation()} to keep it.
  *
+ * <p>Functions as arguments: operations take the {@code Checked} types nested here, so a lambda may
+ * throw a checked exception. A variable of a JDK type is passed as a method reference:
+ *
+ * <pre>{@code
+ * Supplier<Outcome<String>> fallback = () -> Outcome.success("default");
+ * Outcome<String> result = Outcome.<String>failure(Cause.of("error")).orElse(fallback::get);
+ * // result is Success("default")
+ * }</pre>
+ *
+ * <p>{@code map} and {@code peek} take both, by the overloads inherited from {@link Value}. The
+ * functions of {@link #fold(Function, Function)} and the cause suppliers of
+ * {@link #filter(CheckedPredicate, Supplier)} and
+ * {@link #fromOption(io.vavr.control.Option, Supplier)} are JDK types.
+ *
  * <p>Fatal throwables: an exception thrown by a user function is captured as a {@link Failure}, but
  * {@link InterruptedException}, {@link LinkageError}, {@link VirtualMachineError} (for example
  * {@link OutOfMemoryError}) and {@link ThreadDeath} are rethrown to the caller. {@link AsyncOutcome}
@@ -1082,11 +1096,11 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      *
      * @return {@code Success(Seq<T>)} if all succeed, or the first {@code Failure}
      */
-    static <T> Outcome<Seq<T>> sequence(Iterable<Outcome<T>> outcomes) {
+    static <T> Outcome<Seq<T>> sequence(Iterable<? extends Outcome<? extends T>> outcomes) {
         Objects.requireNonNull(outcomes, "outcomes must not be null");
         ArrayList<T> values = new ArrayList<>();
-        for (Outcome<T> o : outcomes) {
-            Objects.requireNonNull(o, "outcomes must not contain null");
+        for (Outcome<? extends T> element : outcomes) {
+            Outcome<T> o = narrow(Objects.requireNonNull(element, "outcomes must not contain null"));
             if (o.isFailure()) return failure(((Failure<T>) o).cause());
             values.add(((Success<T>) o).value());
         }
@@ -1095,6 +1109,10 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
 
     /**
      * Applies {@code mapper} to each element and sequences the results, fail-fast.
+     *
+     * <p>If the mapper throws a non-fatal exception or returns null, that element is a
+     * {@link Failure} with the exception (a {@link NullPointerException} for null), as in
+     * {@link #flatMap(CheckedFunction)}. The elements after the first failure are not mapped.
      *
      * <pre>{@code
      * Outcome<Seq<Integer>> ok = Outcome.traverse(
@@ -1111,19 +1129,18 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
     @SuppressWarnings("java:S1181")
     static <A, T> Outcome<Seq<T>> traverse(
             Iterable<A> elements,
-            CheckedFunction<? super A, ? extends Outcome<T>> mapper) {
+            CheckedFunction<? super A, ? extends Outcome<? extends T>> mapper) {
         Objects.requireNonNull(elements, "elements must not be null");
         Objects.requireNonNull(mapper, "mapper must not be null");
         ArrayList<T> values = new ArrayList<>();
         for (A a : elements) {
             Outcome<T> o;
             try {
-                o = mapper.apply(a);
+                o = narrow(Objects.requireNonNull(mapper.apply(a), "mapper returned null Outcome"));
             } catch (Throwable t) {
                 if (isFatal(t)) sneakyThrow(t);
                 return failure(Cause.of(t));
             }
-            Objects.requireNonNull(o, "mapper returned null Outcome");
             if (o.isFailure()) return failure(((Failure<T>) o).cause());
             values.add(((Success<T>) o).value());
         }
@@ -1399,12 +1416,12 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      *
      * @return {@code Success(Seq<T>)} if all succeed, or {@code Failure(CompositeCause)} with all errors
      */
-    static <T> Outcome<Seq<T>> sequenceAccumulating(Iterable<Outcome<T>> outcomes) {
+    static <T> Outcome<Seq<T>> sequenceAccumulating(Iterable<? extends Outcome<? extends T>> outcomes) {
         Objects.requireNonNull(outcomes, "outcomes must not be null");
         ArrayList<T> values = new ArrayList<>();
         ArrayList<Cause> errors = new ArrayList<>();
-        for (Outcome<T> o : outcomes) {
-            Objects.requireNonNull(o, "outcomes must not contain null");
+        for (Outcome<? extends T> element : outcomes) {
+            Outcome<T> o = narrow(Objects.requireNonNull(element, "outcomes must not contain null"));
             if (o.isFailure()) errors.add(((Failure<T>) o).cause());
             else values.add(((Success<T>) o).value());
         }
@@ -1417,8 +1434,9 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
      *
      * <p>Unlike {@link #traverse(Iterable, CheckedFunction) traverse}, which short-circuits on the
      * first Failure, this method applies the mapper to every element and collects all failures
-     * into a {@link CompositeCause}. Fatal throwables ({@link InterruptedException},
-     * {@link VirtualMachineError}, etc.) are rethrown immediately.
+     * into a {@link CompositeCause}, in the order of the elements. An exception thrown by the mapper
+     * is one of them, a null result too (a {@link NullPointerException}). Fatal throwables
+     * ({@link InterruptedException}, {@link VirtualMachineError}, etc.) are rethrown immediately.
      *
      * @param elements the elements to traverse (must not be null)
      * @param mapper the function mapping each element to an {@code Outcome} (must not be null)
@@ -1443,7 +1461,7 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
     @SuppressWarnings("java:S1181")
     static <A, T> Outcome<Seq<T>> traverseAccumulating(
             Iterable<A> elements,
-            CheckedFunction<? super A, ? extends Outcome<T>> mapper) {
+            CheckedFunction<? super A, ? extends Outcome<? extends T>> mapper) {
         Objects.requireNonNull(elements, "elements must not be null");
         Objects.requireNonNull(mapper, "mapper must not be null");
         ArrayList<T> values = new ArrayList<>();
@@ -1451,13 +1469,12 @@ public sealed interface Outcome<T> extends Value<T>, Serializable permits Outcom
         for (A a : elements) {
             Outcome<T> o;
             try {
-                o = mapper.apply(a);
+                o = narrow(Objects.requireNonNull(mapper.apply(a), "mapper returned null Outcome"));
             } catch (Throwable t) {
                 if (isFatal(t)) sneakyThrow(t);
                 errors.add(Cause.of(t));
                 continue;
             }
-            Objects.requireNonNull(o, "mapper returned null Outcome");
             if (o.isFailure()) errors.add(((Failure<T>) o).cause());
             else values.add(((Success<T>) o).value());
         }

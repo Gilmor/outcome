@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -216,6 +217,22 @@ class AsyncOutcomeNormalisationTest {
         assertThat(exceptionOf(AsyncOutcome.of(CompletableFuture.failedFuture(broken)))).isSameAs(broken);
     }
 
+    @Test
+    void shouldCaptureAnythingAnExecutorThrows() {
+        for (Throwable thrown : java.util.List.of(new IllegalStateException("closed"), new LinkageError("gone"))) {
+            Executor broken = task -> {
+                if (thrown instanceof Error error) throw error;
+                throw (RuntimeException) thrown;
+            };
+
+            assertThat(exceptionOf(AsyncOutcome.supply(() -> "x", broken))).isSameAs(thrown);
+            assertThat(exceptionOf(AsyncOutcome.supplyOutcome(() -> Outcome.success("x"), broken))).isSameAs(thrown);
+            assertThat(exceptionOf(Outcome.success("x").toAsync(broken))).isSameAs(thrown);
+            assertThat(exceptionOf(AsyncOutcome.success("x").map(v -> v, broken))).isSameAs(thrown);
+            assertThat(exceptionOf(AsyncOutcome.success("x").flatMapAsync(AsyncOutcome::success, broken))).isSameAs(thrown);
+        }
+    }
+
     // --- A1: the internal future does not leak ---
 
     @Test
@@ -262,6 +279,60 @@ class AsyncOutcomeNormalisationTest {
         assertThat(exceptionOf(AsyncOutcome.of(CompletableFuture.failedFuture(noCause)))).isSameAs(noCause);
         assertThat(exceptionOf(AsyncOutcome.of(CompletableFuture.failedFuture(new ExecutionException(noCause)))))
             .isSameAs(noCause);
+    }
+
+    /** Whatever the wrapper does, the result is an Outcome and the completing thread returns. */
+    @ParameterizedTest(name = "cyclic {0}, completed before {1}")
+    @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+    @Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void shouldSurviveAWrapperWhoseCauseThrowsOrIsCyclic(boolean isCyclic, boolean before) {
+        class Wrapper extends CompletionException {
+            Wrapper(String message) { super(message); }
+        }
+        Wrapper throwing = new Wrapper("throws") {
+            @Override public synchronized Throwable getCause() { throw new IllegalStateException("getCause"); }
+        };
+        Wrapper cyclic = new Wrapper("outer");
+        cyclic.initCause(new ExecutionException("inner", cyclic));
+        Wrapper wrapper = isCyclic ? cyclic : throwing;
+        CompletableFuture<String> source = new CompletableFuture<>();
+        CompletableFuture<Outcome<String>> outcomes = new CompletableFuture<>();
+        Runnable complete = () -> {
+            source.completeExceptionally(wrapper);
+            outcomes.completeExceptionally(wrapper);
+        };
+        if (before) complete.run();
+        AtomicReference<Throwable> seen = new AtomicReference<>();
+        java.util.List<AsyncOutcome<String>> results = java.util.List.of(
+            AsyncOutcome.of(source),
+            AsyncOutcome.fromCompletableFuture(outcomes),
+            AsyncOutcome.of(source, t -> { seen.set(t); return Cause.of("mapped", t); }));
+        if (!before) complete.run();
+
+        for (AsyncOutcome<String> result : results) {
+            assertThat(exceptionOf(result) == wrapper).isTrue(); // no AssertJ printing of a cyclic throwable
+        }
+        assertThat(seen.get() == wrapper).isTrue();
+    }
+
+    @Test
+    void shouldSurviveACauseExceptionThatDoesNotCarryACause() {
+        CauseException empty = new CauseException(ERR) {
+            @Override public Cause cause() { return null; }
+        };
+
+        assertThat(exceptionOf(AsyncOutcome.of(CompletableFuture.failedFuture(empty)))).isSameAs(empty);
+    }
+
+    @Test
+    void shouldUnwrapManyWrappers() {
+        IOException io = new IOException("io");
+        Throwable nested = io;
+        for (int i = 0; i < 100; i++) {
+            nested = new ExecutionException("level " + i, nested);
+        }
+
+        assertThat(exceptionOf(AsyncOutcome.of(CompletableFuture.failedFuture(nested)))).isSameAs(io);
     }
 
     @Test
@@ -387,6 +458,30 @@ class AsyncOutcomeNormalisationTest {
             assertThat(AsyncOutcome.<String>promise().outcome().timeout(tiny, ERR).join(WAIT))
                 .isEqualTo(Outcome.failure(ERR));
             assertThat(AsyncOutcome.success("done").timeout(tiny, ERR).join(WAIT)).isEqualTo(Outcome.success("done"));
+        }
+    }
+
+    @Test
+    void shouldNotCompleteTheOriginalWhenATimeoutExpires() {
+        AsyncOutcome.Promise<String> promise = AsyncOutcome.promise();
+        AsyncOutcome<String> original = promise.outcome();
+
+        assertThat(original.timeout(Duration.ofMillis(1), ERR).join(WAIT)).isEqualTo(Outcome.failure(ERR));
+
+        assertThat(original.isDone()).isFalse();
+        assertThat(promise.succeed("late")).isTrue();
+        assertThat(original.join(WAIT)).isEqualTo(Outcome.success("late"));
+    }
+
+    /** Repeated, because a timeout cut to 1 ms can still fire later than 1.9 ms on a busy machine. */
+    @Test
+    void shouldNotTruncateTheTimeoutToMilliseconds() {
+        AsyncOutcome<String> pending = AsyncOutcome.<String>promise().outcome();
+        Duration timeout = Duration.ofNanos(1_900_000);
+        for (int i = 0; i < 200; i++) {
+            long start = System.nanoTime();
+            assertThat(pending.timeout(timeout, ERR).join(WAIT)).isEqualTo(Outcome.failure(ERR));
+            assertThat(System.nanoTime() - start).isGreaterThanOrEqualTo(timeout.toNanos());
         }
     }
 

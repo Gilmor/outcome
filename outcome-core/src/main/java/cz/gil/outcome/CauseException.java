@@ -29,7 +29,8 @@ import java.util.Objects;
  * });
  * }</pre>
  *
- * <p>When the wrapped {@link Cause} is an {@link Cause.ExceptionalCause}, the
+ * <p>When the wrapped {@link Cause} has an {@link Cause#exception() exception} (an
+ * {@link Cause.ExceptionalCause} or a custom cause that overrides the method), the
  * original {@link Throwable} is preserved in the standard Java exception chain
  * and accessible via {@link #getCause()}.
  *
@@ -47,9 +48,12 @@ public class CauseException extends RuntimeException {
     /**
      * Creates a new {@code CauseException} wrapping the given {@link Cause}.
      *
-     * <p>If the cause is an {@link Cause.ExceptionalCause}, the underlying
-     * {@link Throwable} is passed to the {@link RuntimeException} constructor
-     * so that {@link #getCause()} returns the original exception.
+     * <p>The throwable of {@link Cause#exception()}, if there is one, is passed to the
+     * {@link RuntimeException} constructor so that {@link #getCause()} returns the
+     * original exception.
+     *
+     * <p>A custom cause is carried even if its methods throw: the message is then the
+     * name of its class, and {@link #getCause()} is null.
      *
      * <pre>{@code
      * Cause simple = Cause.of("error");
@@ -66,7 +70,7 @@ public class CauseException extends RuntimeException {
      */
     public CauseException(Cause cause) {
         super(
-                Objects.requireNonNull(cause, "cause must not be null").message(),
+                messageOf(Objects.requireNonNull(cause, "cause must not be null")),
                 extractThrowable(cause)
         );
         this.cause = cause;
@@ -110,10 +114,23 @@ public class CauseException extends RuntimeException {
      */
     @Override
     public String toString() {
-        return "CauseException(" + cause.message() + ")";
+        return "CauseException(" + messageOf(cause) + ")";
+    }
+
+    /** A cause written by a user may break its contract; it must be carried anyway. */
+    private static String messageOf(Cause cause) {
+        try {
+            return cause.message();
+        } catch (Throwable broken) {
+            return cause.getClass().getName();
+        }
     }
 
     private static Throwable extractThrowable(Cause cause) {
-        return cause instanceof Cause.ExceptionalCause ec ? ec.throwable() : null;
+        try {
+            return cause.exception().orElse(null);
+        } catch (Throwable broken) { // a null Optional included
+            return null;
+        }
     }
 }
