@@ -1,7 +1,7 @@
 # Outcome — Railway-oriented error handling for Java
 
 [![CI](https://github.com/Gilmor/outcome/actions/workflows/ci.yml/badge.svg)](https://github.com/Gilmor/outcome/actions/workflows/ci.yml)
-[![JitPack](https://jitpack.io/v/Gilmor/outcome.svg)](https://jitpack.io/#Gilmor/outcome)
+[![Maven Central](https://img.shields.io/maven-central/v/cz.gil/outcome-core)](https://central.sonatype.com/artifact/cz.gil/outcome-core)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 
 ## What is Outcome?
@@ -23,34 +23,23 @@ synchronous and asynchronous result pipelines.
 
 ## Quick Start
 
-### Add the dependency (via JitPack)
+### Add the dependency
 
 **Maven:**
 
 ```xml
-<repositories>
-    <repository>
-        <id>jitpack.io</id>
-        <url>https://jitpack.io</url>
-    </repository>
-</repositories>
-
 <dependency>
-    <groupId>com.github.Gilmor.outcome</groupId>
+    <groupId>cz.gil</groupId>
     <artifactId>outcome-core</artifactId>
-    <version>0.2.1</version>
+    <version>1.0.0</version>
 </dependency>
 ```
 
 **Gradle:**
 
 ```groovy
-repositories {
-    maven { url 'https://jitpack.io' }
-}
-
 dependencies {
-    implementation 'com.github.Gilmor.outcome:outcome-core:0.2.1'
+    implementation 'cz.gil:outcome-core:1.0.0'
 }
 ```
 

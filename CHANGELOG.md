@@ -5,6 +5,27 @@ All notable changes to Outcome will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-29
+
+The first stable release, and the first one on Maven Central: `cz.gil:outcome-core`. From this
+version on, the public API changes incompatibly only in a new major version. Coming from JitPack,
+replace the group `com.github.Gilmor.outcome` with `cz.gil` and remove the JitPack repository.
+
+### Added
+
+- `AsyncOutcome.toValueFuture()`: a `CompletableFuture<T>` that fails with the original
+  exception, or with a `CauseException` if there is none, for callers that tell failures apart by
+  its type. `toCompletionStage()` always fails with a `CauseException`.
+- `Cause.toThrowable()`: the original exception, or a `CauseException` if there is none.
+- `AsyncOutcome.supplyAsyncOutcome(supplier, executor)`: runs a supplier that returns
+  an `AsyncOutcome` on an executor, without nesting the result.
+- Benchmarks of asynchronous operations and combinators on futures that are still running.
+
+### Changed
+
+- The specification states the measured allocation of `AsyncOutcome` instead of the limits of 5 %
+  overhead and one additional object.
+
 ## [0.2.1] - 2026-12-29
 
 The first version of the 0.2 line that is available from JitPack. The library is the same as in 0.2.0.
@@ -132,6 +153,7 @@ Initial public release.
 - Comprehensive Javadoc, step-by-step tutorial, migration guide,
   API cookbook, and JMH benchmarks.
 
+[1.0.0]: https://github.com/Gilmor/outcome/releases/tag/v1.0.0
 [0.2.1]: https://github.com/Gilmor/outcome/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Gilmor/outcome/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Gilmor/outcome/releases/tag/v0.1.0

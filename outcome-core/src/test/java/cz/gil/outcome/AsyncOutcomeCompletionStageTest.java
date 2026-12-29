@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AsyncOutcomeCompletionStageTest {
 
-    // AC1: toCompletionStage() completes normally on Success
+    // toCompletionStage() completes normally on Success
 
     @Test
     void shouldCompleteNormallyWithValueOnSuccess() {
@@ -37,7 +37,7 @@ class AsyncOutcomeCompletionStageTest {
         assertThat(result).isNull();
     }
 
-    // AC2: toCompletionStage() completes exceptionally on Failure
+    // toCompletionStage() completes exceptionally on Failure
 
     @Test
     void shouldCompleteExceptionallyWithCauseExceptionOnFailure() {
@@ -65,7 +65,7 @@ class AsyncOutcomeCompletionStageTest {
             .satisfies(cause -> assertThat(((CauseException) cause).cause()).isEqualTo(originalCause));
     }
 
-    // AC3: Standard CompletionStage chaining
+    // Standard CompletionStage chaining
 
     @Test
     void shouldSupportThenApplyChaining() {
@@ -108,7 +108,7 @@ class AsyncOutcomeCompletionStageTest {
         assertThat(result).isEqualTo("hello world");
     }
 
-    // AC4: toCompletableFuture() returns underlying CompletableFuture<Outcome<T>>
+    // toCompletableFuture() returns underlying CompletableFuture<Outcome<T>>
 
     @Test
     void shouldReturnUnderlyingCompletableFutureViaToCompletableFuture() {
@@ -120,7 +120,7 @@ class AsyncOutcomeCompletionStageTest {
         assertThat(outcome).isEqualTo(Outcome.success("value"));
     }
 
-    // AC5: AsyncOutcome is NOT Serializable
+    // AsyncOutcome is NOT Serializable
 
     @Test
     void shouldNotBeSerializable() {

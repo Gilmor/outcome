@@ -191,6 +191,33 @@ assert ex.getCause() == original; // Java exception chain preserved
 
 ---
 
+### `toThrowable()`
+
+Returns the original exception, or a CauseException if there is none.
+
+**Success path:**
+```java
+IOException io = new IOException("disk full");
+assert Cause.of(io).toThrowable() == io;
+```
+
+**Failure path — no exception behind the cause:**
+```java
+Cause cause = Cause.of("not found");
+CauseException ex = (CauseException) cause.toThrowable();
+assert ex.cause() == cause;
+```
+
+**Edge case — a message of your own is not part of the original exception:**
+```java
+IOException io = new IOException("disk full");
+Cause cause = Cause.of("I/O error", io);
+assert cause.toThrowable() == io;                             // "I/O error" is lost
+assert cause.toException().getMessage().equals("I/O error"); // toException() keeps it
+```
+
+---
+
 ### Custom sealed hierarchies
 
 Cause is non-sealed, so you can define domain-specific error types.
@@ -1512,6 +1539,32 @@ assert ao.join().isFailure();
 
 ---
 
+### `supplyAsyncOutcome(CheckedSupplier, Executor)`
+
+Runs a supplier returning AsyncOutcome on the given executor, without nesting the result. An exception of the supplier, a checked one included, and a null AsyncOutcome become a Failure. A supplier of a plain value belongs to `supply`, the counterpart of `CompletableFuture.supplyAsync`.
+
+**Success path:**
+```java
+Executor pool = Executors.newFixedThreadPool(4);
+AsyncOutcome<String> ao = AsyncOutcome.supplyAsyncOutcome(
+    () -> AsyncOutcome.success("from async"), pool
+);
+assert ao.join().get().equals("from async");
+```
+
+**Failure path:**
+```java
+Executor pool = Executors.newFixedThreadPool(4);
+AsyncOutcome<String> ao = AsyncOutcome.supplyAsyncOutcome(
+    () -> AsyncOutcome.failure(Cause.of("async error")), pool
+);
+assert ao.join().isFailure();
+```
+
+> If the returned AsyncOutcome never completes, the result stays pending. Bound it with `timeout`.
+
+---
+
 ### `promise()`
 
 Creates an AsyncOutcome completed by hand, for callback APIs. `outcome()` is the consumer side and returns the same instance on every call; `succeed(T)` and `fail(Cause)` complete it.
@@ -2111,6 +2164,31 @@ assert recovered.equals("recovered from error");
 Outcome<String> syncResult = Outcome.success("hello");
 // syncResult.toCompletionStage();  // DOES NOT EXIST — compile error
 CompletionStage<String> stage = syncResult.toAsync().toCompletionStage(); // lift first
+```
+
+---
+
+### `toValueFuture()`
+
+Returns a `CompletableFuture<T>` that fails with the original exception, or with CauseException if there is none (`cause.toThrowable()`). Lossy.
+
+**Success path:**
+```java
+AsyncOutcome<String> ao = AsyncOutcome.success("hello");
+CompletableFuture<String> future = ao.toValueFuture();
+assert future.join().equals("hello");
+```
+
+**Failure path:**
+```java
+IOException io = new IOException("disk full");
+AsyncOutcome<String> ao = AsyncOutcome.failure(Cause.of(io));
+CompletableFuture<String> future = ao.toValueFuture();
+try {
+    future.get();
+} catch (ExecutionException e) {
+    assert e.getCause() == io; // join() throws a CompletionException instead
+}
 ```
 
 ---

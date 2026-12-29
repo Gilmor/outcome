@@ -7,7 +7,7 @@
     <parent>
         <groupId>cz.gil</groupId>
         <artifactId>outcome</artifactId>
-        <version>0.2.1</version>
+        <version>1.0.0</version>
     </parent>
 
     <artifactId>outcome-core</artifactId>
@@ -47,6 +47,36 @@
                 <configuration>
                     <argLine>--add-modules=java.compiler,jdk.compiler --add-reads=cz.gil.outcome=java.compiler</argLine>
                 </configuration>
+            </plugin>
+            <!-- Fails the build on a change of the public API that breaks callers of the baseline release -->
+            <plugin>
+                <groupId>com.github.siom79.japicmp</groupId>
+                <artifactId>japicmp-maven-plugin</artifactId>
+                <version>${japicmp-maven-plugin.version}</version>
+                <configuration>
+                    <oldVersion>
+                        <dependency>
+                            <groupId>cz.gil</groupId>
+                            <artifactId>outcome-core</artifactId>
+                            <version>${japicmp.baseline}</version>
+                            <type>jar</type>
+                        </dependency>
+                    </oldVersion>
+                    <parameter>
+                        <onlyModified>true</onlyModified>
+                        <breakBuildOnBinaryIncompatibleModifications>true</breakBuildOnBinaryIncompatibleModifications>
+                        <breakBuildOnSourceIncompatibleModifications>true</breakBuildOnSourceIncompatibleModifications>
+                    </parameter>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>api-compatibility</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>cmp</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

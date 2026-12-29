@@ -16,7 +16,7 @@ class AsyncOutcomeTest {
 
     // --- Story 3.1: AsyncOutcome Factories & Basic State ---
 
-    // AC1: success() factory
+    // success() factory
 
     @Test
     void shouldReturnSuccessWhenSuccessFactoryCalled() {
@@ -32,7 +32,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.success(null));
     }
 
-    // AC2: failure() factory
+    // failure() factory
 
     @Test
     void shouldReturnFailureWhenFailureFactoryCalled() {
@@ -42,7 +42,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.failure(cause));
     }
 
-    // AC3: of(CF) — normal completion
+    // of(CF) — normal completion
 
     @Test
     void shouldWrapNormallyCompletedFutureAsSuccess() {
@@ -52,7 +52,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.success("value"));
     }
 
-    // AC4: of(CF) — exceptional completion (exception capture)
+    // of(CF) — exceptional completion (exception capture)
 
     @Test
     void shouldCaptureExceptionAsFailureWhenFutureCompletesExceptionally() {
@@ -78,7 +78,7 @@ class AsyncOutcomeTest {
         assertThat(ao.toCompletableFuture().isCompletedExceptionally()).isFalse();
     }
 
-    // AC5: of(CF, errorMapper) — custom error mapping
+    // of(CF, errorMapper) — custom error mapping
 
     @Test
     void shouldApplyErrorMapperWhenFutureCompletesExceptionallyWithCustomMapper() {
@@ -92,7 +92,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.failure(customCause));
     }
 
-    // AC6: supply(Supplier, Executor) — async supplier
+    // supply(Supplier, Executor) — async supplier
 
     @Test
     void shouldRunSupplierOnGivenExecutorAndWrapAsSuccess() {
@@ -112,7 +112,7 @@ class AsyncOutcomeTest {
         assertThat(failure.cause().message()).isEqualTo("supplier failed");
     }
 
-    // AC7: supplyOutcome(Supplier<Outcome<T>>, Executor) — async Outcome supplier
+    // supplyOutcome(Supplier<Outcome<T>>, Executor) — async Outcome supplier
 
     @Test
     void shouldRunOutcomeSupplierOnGivenExecutorAndPreserveOutcome() {
@@ -133,7 +133,7 @@ class AsyncOutcomeTest {
         assertThat(failure.cause().message()).isEqualTo("outcome-supplier failed");
     }
 
-    // AC8: join() — blocking unwrap, never throws
+    // join() — blocking unwrap, never throws
 
     @Test
     void shouldReturnOutcomeFromJoinWithoutThrowing() {
@@ -143,7 +143,7 @@ class AsyncOutcomeTest {
         assertThat(result.isSuccess()).isTrue();
     }
 
-    // AC9: join(Duration) — blocking unwrap with timeout
+    // join(Duration) — blocking unwrap with timeout
 
     @Test
     void shouldReturnFailureWithTimeoutCauseWhenJoinTimesOut() {
@@ -157,7 +157,7 @@ class AsyncOutcomeTest {
         assertThat(failure.cause().message()).startsWith("Timeout after");
     }
 
-    // AC10: toCompletableFuture() — raw access
+    // toCompletableFuture() — raw access
 
     @Test
     void shouldReturnUnderlyingCompletableFutureFromToCompletableFuture() {
@@ -172,7 +172,7 @@ class AsyncOutcomeTest {
 
     // --- Story 3.2: AsyncOutcome Transformations & Chaining ---
 
-    // AC1: map — Success path
+    // map — Success path
 
     @Test
     void shouldApplyMapperToSuccessValueWhenMapCalled() {
@@ -182,7 +182,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.success(10));
     }
 
-    // AC2: map — Failure short-circuit
+    // map — Failure short-circuit
 
     @Test
     void shouldShortCircuitMapWhenFailure() {
@@ -196,7 +196,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.failure(cause));
     }
 
-    // AC3: mapAsync — Success path with executor
+    // mapAsync — Success path with executor
 
     @Test
     void shouldWrapCfResultAsSuccessWhenMapAsyncCalled() {
@@ -206,7 +206,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.success("HELLO"));
     }
 
-    // AC4: mapAsync — Failure short-circuit
+    // mapAsync — Failure short-circuit
 
     @Test
     void shouldShortCircuitMapAsyncWhenFailure() {
@@ -220,7 +220,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.failure(cause));
     }
 
-    // AC5: flatMap — Success path
+    // flatMap — Success path
 
     @Test
     void shouldFlattenOutcomeReturnedByFlatMapMapper() {
@@ -239,7 +239,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.failure(mappedCause));
     }
 
-    // AC6: flatMap — Failure short-circuit
+    // flatMap — Failure short-circuit
 
     @Test
     void shouldShortCircuitFlatMapWhenFailure() {
@@ -253,7 +253,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.failure(cause));
     }
 
-    // AC7: flatMapAsync — Success path
+    // flatMapAsync — Success path
 
     @Test
     void shouldFlattenAsyncOutcomeReturnedByFlatMapAsyncMapper() {
@@ -263,7 +263,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.success("HELLO"));
     }
 
-    // AC8: flatMapAsync — Failure short-circuit
+    // flatMapAsync — Failure short-circuit
 
     @Test
     void shouldShortCircuitFlatMapAsyncWhenFailure() {
@@ -277,7 +277,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.failure(cause));
     }
 
-    // AC10: Exception capture in map
+    // Exception capture in map
 
     @Test
     void shouldCaptureMapperExceptionAsFailureInMap() {
@@ -291,7 +291,7 @@ class AsyncOutcomeTest {
         assertThat(ao.toCompletableFuture().isCompletedExceptionally()).isFalse();
     }
 
-    // AC10: Exception capture in flatMapAsync
+    // Exception capture in flatMapAsync
 
     @Test
     void shouldCaptureMapperExceptionAsFailureInFlatMapAsync() {
@@ -305,7 +305,7 @@ class AsyncOutcomeTest {
         assertThat(ao.toCompletableFuture().isCompletedExceptionally()).isFalse();
     }
 
-    // AC10: Exception capture in mapAsync
+    // Exception capture in mapAsync
 
     @Test
     void shouldCaptureMapperExceptionAsFailureInMapAsync() {
@@ -319,7 +319,7 @@ class AsyncOutcomeTest {
         assertThat(ao.toCompletableFuture().isCompletedExceptionally()).isFalse();
     }
 
-    // AC10: Exception capture in flatMap
+    // Exception capture in flatMap
 
     @Test
     void shouldCaptureMapperExceptionAsFailureInFlatMap() {
@@ -333,7 +333,7 @@ class AsyncOutcomeTest {
         assertThat(ao.toCompletableFuture().isCompletedExceptionally()).isFalse();
     }
 
-    // AC3: mapAsync — Success path without executor
+    // mapAsync — Success path without executor
 
     @Test
     void shouldWrapCfResultAsSuccessWhenMapAsyncCalledWithoutExecutor() {
@@ -343,7 +343,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.success("HELLO"));
     }
 
-    // AC4: mapAsync — Failure short-circuit without executor
+    // mapAsync — Failure short-circuit without executor
 
     @Test
     void shouldShortCircuitMapAsyncWithoutExecutorWhenFailure() {
@@ -357,7 +357,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.failure(cause));
     }
 
-    // AC9: Executor variants — flatMap on given executor
+    // Executor variants — flatMap on given executor
 
     @Test
     void shouldFlatMapOnGivenExecutor() {
@@ -374,7 +374,7 @@ class AsyncOutcomeTest {
         assertThat(executorThread.get()).isEqualTo("tracked-thread");
     }
 
-    // AC9: Executor variants — mapAsync on given executor
+    // Executor variants — mapAsync on given executor
 
     @Test
     void shouldMapAsyncOnGivenExecutor() {
@@ -391,7 +391,7 @@ class AsyncOutcomeTest {
         assertThat(executorThread.get()).isEqualTo("tracked-thread");
     }
 
-    // AC9: Executor variants — map on given executor
+    // Executor variants — map on given executor
 
     @Test
     void shouldApplyMapOnGivenExecutor() {
@@ -408,7 +408,7 @@ class AsyncOutcomeTest {
         assertThat(executorThread.get()).isEqualTo("tracked-thread");
     }
 
-    // AC9: Executor variants — flatMapAsync on given executor
+    // Executor variants — flatMapAsync on given executor
 
     @Test
     void shouldFlatMapAsyncOnGivenExecutor() {
@@ -427,7 +427,7 @@ class AsyncOutcomeTest {
 
     // --- Story 3.3: AsyncOutcome Timeout, Recovery & Side Effects ---
 
-    // AC1: timeout — expiry path
+    // timeout — expiry path
 
     @Test
     void shouldReturnTimeoutCauseFailureWhenFutureDoesNotCompleteInTime() {
@@ -441,7 +441,7 @@ class AsyncOutcomeTest {
         assertThat(never.isCancelled()).isFalse();
     }
 
-    // AC2: timeout — completes before expiry
+    // timeout — completes before expiry
 
     @Test
     void shouldReturnOriginalResultWhenCompletesBeforeTimeout() {
@@ -453,7 +453,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.success("ok"));
     }
 
-    // AC3: peek — Success path
+    // peek — Success path
 
     @Test
     void shouldExecutePeekActionOnSuccessValue() {
@@ -466,7 +466,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.success("hello"));
     }
 
-    // AC4: peek — Failure short-circuit
+    // peek — Failure short-circuit
 
     @Test
     void shouldNotInvokePeekActionOnFailure() {
@@ -480,7 +480,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.failure(cause));
     }
 
-    // AC5: peekCause — Failure path
+    // peekCause — Failure path
 
     @Test
     void shouldExecutePeekCauseActionOnFailureCause() {
@@ -494,7 +494,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.failure(cause));
     }
 
-    // AC6: peekCause — Success short-circuit
+    // peekCause — Success short-circuit
 
     @Test
     void shouldNotInvokePeekCauseActionOnSuccess() {
@@ -507,7 +507,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.success("hello"));
     }
 
-    // AC7: tap — routes to appropriate action
+    // tap — routes to appropriate action
 
     @Test
     void shouldInvokeSuccessActionInTapOnSuccess() {
@@ -536,7 +536,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.failure(cause));
     }
 
-    // AC8: recover — Failure path
+    // recover — Failure path
 
     @Test
     void shouldRecoverFailureToSuccessValue() {
@@ -547,7 +547,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.success("recovered"));
     }
 
-    // AC9: recover — Success short-circuit
+    // recover — Success short-circuit
 
     @Test
     void shouldNotInvokeRecoverMapperOnSuccess() {
@@ -560,7 +560,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.success("ok"));
     }
 
-    // AC10: recoverWith — Failure path
+    // recoverWith — Failure path
 
     @Test
     void shouldRecoverWithAsyncOutcomeOnFailure() {
@@ -571,7 +571,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.success("async-recovered"));
     }
 
-    // AC11: recoverWith — Success short-circuit
+    // recoverWith — Success short-circuit
 
     @Test
     void shouldNotInvokeRecoverWithMapperOnSuccess() {
@@ -584,7 +584,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.success("ok"));
     }
 
-    // AC12: orElse — Failure path
+    // orElse — Failure path
 
     @Test
     void shouldReturnFallbackOnOrElseFailure() {
@@ -595,7 +595,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.success("fallback"));
     }
 
-    // AC13: orElse — Success short-circuit
+    // orElse — Success short-circuit
 
     @Test
     void shouldNotInvokeOrElseSupplierOnSuccess() {
@@ -608,7 +608,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.success("ok"));
     }
 
-    // AC14: fold — both paths
+    // fold — both paths
 
     @Test
     void shouldFoldSuccessWithSuccessMapper() {
@@ -628,7 +628,7 @@ class AsyncOutcomeTest {
         assertThat(result).isEqualTo(Outcome.success(-1));
     }
 
-    // AC15: Exception capture in peek
+    // Exception capture in peek
 
     @Test
     void shouldCaptureActionExceptionAsFailureInPeek() {
@@ -715,7 +715,7 @@ class AsyncOutcomeTest {
         assertThat(ao.toCompletableFuture().isCompletedExceptionally()).isFalse();
     }
 
-    // AC16: Executor overloads
+    // Executor overloads
 
     @Test
     void shouldExecutePeekOnGivenExecutor() {
@@ -748,7 +748,7 @@ class AsyncOutcomeTest {
         assertThat(executorThread.get()).isEqualTo("tracked");
     }
 
-    // AC1: Executor overloads — peekCause on given executor
+    // Executor overloads — peekCause on given executor
 
     @Test
     void shouldExecutePeekCauseOnGivenExecutor() {
@@ -767,7 +767,7 @@ class AsyncOutcomeTest {
         assertThat(executorThread.get()).isEqualTo("tracked");
     }
 
-    // AC1: Executor overloads — tap on given executor
+    // Executor overloads — tap on given executor
 
     @Test
     void shouldExecuteTapSuccessActionOnGivenExecutor() {
@@ -785,7 +785,7 @@ class AsyncOutcomeTest {
         assertThat(executorThread.get()).isEqualTo("tracked");
     }
 
-    // AC1: Executor overloads — recoverWith on given executor
+    // Executor overloads — recoverWith on given executor
 
     @Test
     void shouldRecoverWithAsyncOutcomeOnGivenExecutor() {
@@ -802,7 +802,7 @@ class AsyncOutcomeTest {
         assertThat(executorThread.get()).isEqualTo("tracked");
     }
 
-    // AC1: Executor overloads — orElse on given executor
+    // Executor overloads — orElse on given executor
 
     @Test
     void shouldReturnFallbackOnOrElseFailureWithGivenExecutor() {
@@ -819,7 +819,7 @@ class AsyncOutcomeTest {
         assertThat(executorThread.get()).isEqualTo("tracked");
     }
 
-    // AC1: Executor overloads — fold on given executor
+    // Executor overloads — fold on given executor
 
     @Test
     void shouldFoldSuccessWithSuccessMapperOnGivenExecutor() {

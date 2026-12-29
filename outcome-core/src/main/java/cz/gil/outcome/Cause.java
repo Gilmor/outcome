@@ -90,6 +90,35 @@ public interface Cause extends Serializable {
     }
 
     /**
+     * Returns the original {@link #exception() exception} behind this cause, or a
+     * {@link CauseException} carrying this cause if there is none.
+     *
+     * <p>Meant for the boundary with exception-based code that tells failures apart by the type of
+     * the exception. A message given to {@link #of(String, Throwable)} is not part of the original
+     * exception; use {@link #toException()} to keep the whole cause.
+     *
+     * <p>A custom cause whose {@code exception()} throws or returns null counts as one without an
+     * exception.
+     *
+     * <pre>{@code
+     * IOException io = new IOException("disk full");
+     * assert Cause.of(io).toThrowable() == io;
+     * assert Cause.of("not found").toThrowable() instanceof CauseException;
+     * }</pre>
+     *
+     * @return the original throwable, or a {@link CauseException} wrapping this cause
+     */
+    default Throwable toThrowable() {
+        Throwable original;
+        try {
+            original = exception().orElse(null);
+        } catch (Throwable broken) { // a null Optional included
+            original = null;
+        }
+        return original != null ? original : toException();
+    }
+
+    /**
      * Creates a simple text-based cause.
      *
      * <pre>{@code

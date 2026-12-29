@@ -65,7 +65,7 @@ class AsyncOutcomeNormalisationTest {
     @Test
     void shouldFindTheExecutorMethods() {
         assertThat(executorMethods().map(Method::getName).distinct()).containsExactlyInAnyOrder(
-            "supply", "supplyOutcome", "map", "mapAsync", "flatMap", "flatMapAsync", "mapCause", "flatMapCause",
+            "supply", "supplyOutcome", "supplyAsyncOutcome", "map", "mapAsync", "flatMap", "flatMapAsync", "mapCause", "flatMapCause",
             "filter", "peek", "peekCause", "tap", "recover", "recoverAsync", "recoverWith", "recoverWithAsync",
             "orElse", "fold", "toAsync");
     }
@@ -392,7 +392,7 @@ class AsyncOutcomeNormalisationTest {
         });
     }
 
-    // --- A11 ---
+    // --- cancellation stays off the source ---
 
     @Test
     void shouldNotCancelTheSource() {
@@ -503,7 +503,7 @@ class AsyncOutcomeNormalisationTest {
             .isInstanceOf(IllegalArgumentException.class);
     }
 
-    // --- A9 ---
+    // --- module dependencies ---
 
     @Test
     void shouldRequireNothingButVavr() throws IOException {

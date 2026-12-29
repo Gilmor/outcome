@@ -168,7 +168,7 @@ class AsyncOutcomeOperationsTest {
         assertThat(promise.outcome().isDone()).isTrue();
     }
 
-    // --- A7 ---
+    // --- failing side effects ---
 
     @Test
     void shouldKeepOriginalCauseWhenSideEffectOnFailureThrows() {
@@ -192,7 +192,7 @@ class AsyncOutcomeOperationsTest {
             .isEqualTo(Outcome.failure(Cause.of(io)));
     }
 
-    // --- A8 ---
+    // --- promise ---
 
     @Test
     void shouldCompletePromiseOnce() {
@@ -274,7 +274,7 @@ class AsyncOutcomeOperationsTest {
         }
     }
 
-    // --- A10 ---
+    // --- fatal errors ---
 
     static Stream<Arguments> fatal() {
         OutOfMemoryError oom = new OutOfMemoryError("test");
