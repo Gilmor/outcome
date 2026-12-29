@@ -5,6 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -13,11 +16,12 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-/** The boundary with CompletableFuture code: toValueFuture, Cause.toThrowable and supplyAsync. */
+/** The boundary with CompletableFuture code: toValueFuture, Cause.toThrowable and supplyAsyncOutcome. */
 @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class AsyncOutcomeBoundaryTest {
 
@@ -43,7 +47,49 @@ class AsyncOutcomeBoundaryTest {
             e -> assertThat(e.cause()).isSameAs(composite));
     }
 
+    /** A cause written by a user. */
+    private record Custom(String message, Supplier<Optional<Throwable>> behind) implements Cause {
+        @Override public Optional<Throwable> exception() {
+            return behind.get();
+        }
+    }
+
+    private static List<Cause> causesWithBrokenException() {
+        return List.of(
+            new Custom("payment declined", () -> { throw new IllegalStateException("broken"); }),
+            new Custom("payment declined", () -> null));
+    }
+
+    @Test
+    void shouldReturnExceptionOfCustomCause() {
+        assertThat(new Custom("payment declined", () -> Optional.of(IO)).toThrowable()).isSameAs(IO);
+    }
+
+    @Test
+    void shouldWrapCustomCauseWithBrokenException() {
+        for (Cause broken : causesWithBrokenException()) {
+            assertThat(broken.toThrowable()).hasMessage("payment declined")
+                .isInstanceOfSatisfying(CauseException.class, e -> assertThat(e.cause()).isSameAs(broken));
+        }
+    }
+
     // --- toValueFuture ---
+
+    @Test
+    void shouldCompleteValueFutureWithExceptionOfCustomCause() {
+        Cause custom = new Custom("payment declined", () -> Optional.of(IO));
+        assertThatThrownBy(AsyncOutcome.failure(custom).toValueFuture()::get)
+            .isInstanceOf(ExecutionException.class).cause().isSameAs(IO);
+    }
+
+    @Test
+    void shouldKeepCustomCauseWithBrokenExceptionInValueFuture() {
+        for (Cause broken : causesWithBrokenException()) {
+            assertThatThrownBy(AsyncOutcome.failure(broken).toValueFuture()::get)
+                .isInstanceOf(ExecutionException.class)
+                .cause().isInstanceOfSatisfying(CauseException.class, e -> assertThat(e.cause()).isSameAs(broken));
+        }
+    }
 
     @Test
     void shouldCompleteValueFutureWithValue() {
@@ -109,7 +155,7 @@ class AsyncOutcomeBoundaryTest {
         assertThat(promise.outcome().join(WAIT)).isEqualTo(Outcome.success("own"));
     }
 
-    // --- supplyAsync ---
+    // --- supplyAsyncOutcome ---
 
     @Test
     void shouldFlattenSuppliedAsyncOutcome() {
@@ -119,17 +165,33 @@ class AsyncOutcomeBoundaryTest {
             task.run();
         };
         Cause text = Cause.of("not found");
-        AsyncOutcome<Number> widened = AsyncOutcome.supplyAsync(() -> AsyncOutcome.success(1), counting);
+        AsyncOutcome<Number> widened = AsyncOutcome.supplyAsyncOutcome(() -> AsyncOutcome.success(1), counting);
         assertThat(widened.join(WAIT)).isEqualTo(Outcome.success(1));
-        assertThat(AsyncOutcome.supplyAsync(() -> AsyncOutcome.failure(text), counting).join(WAIT))
+        assertThat(AsyncOutcome.supplyAsyncOutcome(() -> AsyncOutcome.failure(text), counting).join(WAIT))
             .isEqualTo(Outcome.failure(text));
         assertThat(tasks).hasValue(2);
     }
 
     @Test
+    void shouldCallSupplierOnlyWhenExecutorRunsTheTask() {
+        List<Runnable> stored = new ArrayList<>();
+        AtomicInteger calls = new AtomicInteger();
+        AsyncOutcome<String> result = AsyncOutcome.supplyAsyncOutcome(() -> {
+            calls.incrementAndGet();
+            return AsyncOutcome.success("ok");
+        }, stored::add);
+        assertThat(stored).hasSize(1);
+        assertThat(calls).hasValue(0);
+        assertThat(result.isDone()).isFalse();
+        stored.get(0).run();
+        assertThat(calls).hasValue(1);
+        assertThat(result.join(WAIT)).isEqualTo(Outcome.success("ok"));
+    }
+
+    @Test
     void shouldNotHoldExecutorThreadUntilSuppliedOutcomeCompletes() {
         AsyncOutcome.Promise<String> promise = AsyncOutcome.promise();
-        AsyncOutcome<String> result = AsyncOutcome.supplyAsync(promise::outcome, DIRECT);
+        AsyncOutcome<String> result = AsyncOutcome.supplyAsyncOutcome(promise::outcome, DIRECT);
         assertThat(result.isDone()).isFalse();
         promise.succeed("late");
         assertThat(result.join(WAIT)).isEqualTo(Outcome.success("late"));
@@ -138,15 +200,15 @@ class AsyncOutcomeBoundaryTest {
     @Test
     void shouldCaptureWhatSupplierThrows() {
         OutOfMemoryError oom = new OutOfMemoryError("test");
-        assertThat(AsyncOutcome.<String>supplyAsync(() -> { throw IO; }, DIRECT).join(WAIT))
+        assertThat(AsyncOutcome.<String>supplyAsyncOutcome(() -> { throw IO; }, DIRECT).join(WAIT))
             .isEqualTo(Outcome.failure(Cause.of(IO)));
-        assertThat(AsyncOutcome.<String>supplyAsync(() -> { throw oom; }, DIRECT).join(WAIT))
+        assertThat(AsyncOutcome.<String>supplyAsyncOutcome(() -> { throw oom; }, DIRECT).join(WAIT))
             .isEqualTo(Outcome.failure(Cause.of(oom)));
     }
 
     @Test
     void shouldFailWhenSupplierReturnsNull() {
-        Outcome<String> result = AsyncOutcome.<String>supplyAsync(() -> null, DIRECT).join(WAIT);
+        Outcome<String> result = AsyncOutcome.<String>supplyAsyncOutcome(() -> null, DIRECT).join(WAIT);
         assertThat(result.causeOption().get().exception()).get().isInstanceOf(NullPointerException.class);
         assertThat(result.causeOption().get().message()).isEqualTo("supplier returned null AsyncOutcome");
     }
@@ -155,15 +217,15 @@ class AsyncOutcomeBoundaryTest {
     void shouldFailWhenExecutorRejects() {
         RejectedExecutionException rejection = new RejectedExecutionException("full");
         Executor full = task -> { throw rejection; };
-        assertThat(AsyncOutcome.supplyAsync(() -> AsyncOutcome.success("x"), full).join(WAIT))
+        assertThat(AsyncOutcome.supplyAsyncOutcome(() -> AsyncOutcome.success("x"), full).join(WAIT))
             .isEqualTo(Outcome.failure(Cause.of(rejection)));
     }
 
     @Test
     void shouldRejectNullArguments() {
-        assertThatThrownBy(() -> AsyncOutcome.supplyAsync(null, DIRECT))
+        assertThatThrownBy(() -> AsyncOutcome.supplyAsyncOutcome(null, DIRECT))
             .isInstanceOf(NullPointerException.class).hasMessage("supplier must not be null");
-        assertThatThrownBy(() -> AsyncOutcome.supplyAsync(() -> AsyncOutcome.success("x"), null))
+        assertThatThrownBy(() -> AsyncOutcome.supplyAsyncOutcome(() -> AsyncOutcome.success("x"), null))
             .isInstanceOf(NullPointerException.class).hasMessage("executor must not be null");
     }
 }

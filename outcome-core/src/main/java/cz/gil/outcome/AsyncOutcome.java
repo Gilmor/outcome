@@ -77,9 +77,9 @@ import io.vavr.collection.Seq;
  * <h2>Cancellation</h2>
  *
  * <p>Cancellation is not propagated to a source future. A timeout, a fail-fast combinator that
- * already has its result or a cancelled copy from {@link #toCompletableFuture()} leaves the source
- * running. In the other direction, a source that is cancelled gives a {@code Failure} with the
- * {@link java.util.concurrent.CancellationException}.
+ * already has its result or a cancelled future from {@link #toCompletableFuture()} or
+ * {@link #toValueFuture()} leaves the source running. In the other direction, a source that is
+ * cancelled gives a {@code Failure} with the {@link java.util.concurrent.CancellationException}.
  *
  * <h2>Relationship to {@code Outcome}</h2>
  *
@@ -89,6 +89,7 @@ import io.vavr.collection.Seq;
  *   <li>Use {@link #join()} or {@link #join(java.time.Duration)} to block and unwrap to {@code Outcome<T>}</li>
  *   <li>Use {@link #toCompletableFuture()} for a lossless copy as a {@code CompletableFuture<Outcome<T>>}</li>
  *   <li>Use {@link #toCompletionStage()} for interop with APIs expecting {@code CompletionStage<T>}</li>
+ *   <li>Use {@link #toValueFuture()} for callers that tell failures apart by the type of the exception</li>
  * </ul>
  *
  * <h2>API Overview</h2>
@@ -101,7 +102,7 @@ import io.vavr.collection.Seq;
  *   <li>{@link #of(java.util.concurrent.CompletableFuture, java.util.function.Function)} — wraps a raw CF with custom error mapping</li>
  *   <li>{@link #supply(Outcome.CheckedSupplier, java.util.concurrent.Executor)} — runs a supplier on an executor</li>
  *   <li>{@link #supplyOutcome(Outcome.CheckedSupplier, java.util.concurrent.Executor)} — runs a supplier returning {@code Outcome} on an executor</li>
- *   <li>{@link #supplyAsync(Outcome.CheckedSupplier, java.util.concurrent.Executor)} — runs a supplier returning {@code AsyncOutcome} on an executor</li>
+ *   <li>{@link #supplyAsyncOutcome(Outcome.CheckedSupplier, java.util.concurrent.Executor)} — runs a supplier returning {@code AsyncOutcome} on an executor</li>
  *   <li>{@link #fromOutcome(Outcome)} — lifts an already known {@code Outcome}</li>
  *   <li>{@link #fromCompletableFuture(java.util.concurrent.CompletableFuture)} — wraps a CF that already holds an {@code Outcome}</li>
  *   <li>{@link #promise()} — completed by hand, for callback APIs</li>
@@ -522,7 +523,13 @@ public final class AsyncOutcome<T> {
      * {@code Failure} with a {@code NullPointerException}. If the executor rejects the task,
      * nothing is thrown here: the result is {@code Failure(Cause.of(rejection))}.
      *
-     * <p>This is useful when starting an asynchronous call may itself block or take long.
+     * <p>If the source of the returned {@code AsyncOutcome} is cancelled, the result is a
+     * {@code Failure}. If the returned one never completes, the result stays pending; use
+     * {@link #timeout} to bound it.
+     *
+     * <p>This is useful when starting an asynchronous call may itself block or take long. A supplier
+     * of a plain value belongs to {@link #supply}, the counterpart of
+     * {@code CompletableFuture.supplyAsync}.
      *
      * @param supplier the supplier returning an {@code AsyncOutcome} (must not be null)
      * @param executor the executor to run the supplier on (must not be null);
@@ -534,18 +541,18 @@ public final class AsyncOutcome<T> {
      * <pre>{@code
      * Executor executor = Executors.newSingleThreadExecutor();
      *
-     * AsyncOutcome<String> ao = AsyncOutcome.supplyAsync(
+     * AsyncOutcome<String> ao = AsyncOutcome.supplyAsyncOutcome(
      *     () -> AsyncOutcome.success("hello"), executor);
      * // ao resolves to Success("hello")
      *
      * // Exception path — supplier throws
-     * AsyncOutcome<String> threw = AsyncOutcome.supplyAsync(() -> {
+     * AsyncOutcome<String> threw = AsyncOutcome.supplyAsyncOutcome(() -> {
      *     throw new RuntimeException("boom");
      * }, executor);
      * // threw resolves to Failure(Cause.of(RuntimeException("boom")))
      * }</pre>
      */
-    public static <T> AsyncOutcome<T> supplyAsync(
+    public static <T> AsyncOutcome<T> supplyAsyncOutcome(
             Outcome.CheckedSupplier<? extends AsyncOutcome<? extends T>> supplier, Executor executor) {
         Objects.requireNonNull(supplier, "supplier must not be null");
         return AsyncOutcome.<Void>success(null).flatMapAsync(ignored ->
@@ -1875,7 +1882,8 @@ public final class AsyncOutcome<T> {
      * neither this {@code AsyncOutcome} nor anything derived from it.
      *
      * <p>Use this when you need to interop with APIs that accept {@code CompletableFuture}.
-     * For a lossy conversion that unwraps the outcome, see {@link #toCompletionStage()}.
+     * For a lossy conversion that unwraps the outcome, see {@link #toCompletionStage()} and
+     * {@link #toValueFuture()}.
      *
      * @return an independent copy of the underlying {@code CompletableFuture<Outcome<T>>}
      *
@@ -1946,10 +1954,13 @@ public final class AsyncOutcome<T> {
      * {@link CauseException} if the cause has none.
      *
      * <p>Meant for code that still works with {@code CompletableFuture} and tells failures apart by
-     * the type of the exception. {@code toValueFuture()} is the inverse of
-     * {@link #of(CompletableFuture)}. As with any derived future, {@code get()} and {@code join()}
+     * the type of the exception. As with any derived future, {@code get()} and {@code join()}
      * throw the exception wrapped, and a dependent stage such as {@code exceptionally} receives it
      * inside a {@link java.util.concurrent.CompletionException}.
+     *
+     * <p>The way back from {@link #of(CompletableFuture)}: a value and an original exception come out
+     * again; of a {@link CauseException} whose cause has an exception, that exception. A cancelled source gives an exceptional completion with the
+     * {@link java.util.concurrent.CancellationException} as cause; {@code isCancelled()} is false.
      *
      * <p>This is a <em>lossy</em> conversion: of a cause with an exception only the exception is
      * kept. Use {@link #toCompletableFuture()} for a lossless alternative, or

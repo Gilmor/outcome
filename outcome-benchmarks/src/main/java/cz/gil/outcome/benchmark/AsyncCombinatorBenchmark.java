@@ -28,7 +28,7 @@ public class AsyncCombinatorBenchmark {
 
     @State(Scope.Thread)
     public static class Size {
-        @Param({"10", "1000"})
+        @Param({"10", "100", "1000"})
         public int size;
     }
 

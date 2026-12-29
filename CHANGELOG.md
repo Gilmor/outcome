@@ -9,17 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `AsyncOutcome.toValueFuture()`: a `CompletableFuture<T>` that fails with the original exception,
-  for callers that tell failures apart by its type. `toCompletionStage()` always fails with
-  a `CauseException`.
+- `AsyncOutcome.toValueFuture()`: a `CompletableFuture<T>` that fails with the original
+  exception, or with a `CauseException` if there is none, for callers that tell failures apart by
+  its type. `toCompletionStage()` always fails with a `CauseException`.
 - `Cause.toThrowable()`: the original exception, or a `CauseException` if there is none.
-- `AsyncOutcome.supplyAsync(supplier, executor)`: runs a supplier that returns an `AsyncOutcome`
-  on an executor, without nesting the result.
+- `AsyncOutcome.supplyAsyncOutcome(supplier, executor)`: runs a supplier that returns
+  an `AsyncOutcome` on an executor, without nesting the result.
 - Benchmarks of asynchronous operations and combinators on futures that are still running.
 
 ### Changed
 
-- The specification states the measured overhead of `AsyncOutcome` instead of the limit of 5 %.
+- The specification states the measured allocation of `AsyncOutcome` instead of the limits of 5 %
+  overhead and one additional object.
 
 ## [0.2.1] - 2026-12-29
 
@@ -148,6 +149,7 @@ Initial public release.
 - Comprehensive Javadoc, step-by-step tutorial, migration guide,
   API cookbook, and JMH benchmarks.
 
+[Unreleased]: https://github.com/Gilmor/outcome/compare/v0.2.1...HEAD
 [0.2.1]: https://github.com/Gilmor/outcome/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Gilmor/outcome/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Gilmor/outcome/releases/tag/v0.1.0

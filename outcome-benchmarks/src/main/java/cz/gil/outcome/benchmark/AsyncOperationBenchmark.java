@@ -12,9 +12,13 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
- * One asynchronous call the way an application makes it: a future that is still running when the
- * steps are attached and is completed afterwards. The {@code cf} variant does the same work with
- * plain {@link CompletableFuture}.
+ * One asynchronous call: a future that is still running when the steps are attached and is
+ * completed afterwards, by the same thread, so no hand-over between threads is measured. The
+ * {@code Cf} variant does the same work with plain {@link CompletableFuture}.
+ *
+ * <p>In {@link #failedCallCf()} the JDK wraps the error in a new
+ * {@link java.util.concurrent.CompletionException} in the first dependent stage;
+ * {@code AsyncOutcome} creates no exception in {@link #failedCallOutcome()}.
  */
 @State(Scope.Thread)
 @BenchmarkMode(Mode.AverageTime)

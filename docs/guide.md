@@ -535,8 +535,8 @@ AsyncOutcome<String> fromOutcome = AsyncOutcome.supplyOutcome(
     ForkJoinPool.commonPool()
 );
 
-// supplyAsync(CheckedSupplier<AsyncOutcome<T>>, Executor) — when supplier returns AsyncOutcome
-AsyncOutcome<String> started = AsyncOutcome.supplyAsync(
+// supplyAsyncOutcome(CheckedSupplier<AsyncOutcome<T>>, Executor) — when supplier returns AsyncOutcome
+AsyncOutcome<String> started = AsyncOutcome.supplyAsyncOutcome(
     () -> AsyncOutcome.of(CompletableFuture.completedFuture("hello")),
     ForkJoinPool.commonPool()
 );
@@ -556,7 +556,7 @@ AsyncOutcome<Number> number = AsyncOutcome.narrow(lifted);
 the cause holds the original one. The `errorMapper` of `of(future, errorMapper)` receives it unwrapped too.
 A cancelled source gives a `Failure` whose `exception()` is the `CancellationException`.
 
-The lambda of `supply`, `supplyOutcome` and `supplyAsync` may throw a checked exception:
+The lambda of `supply`, `supplyOutcome` and `supplyAsyncOutcome` may throw a checked exception:
 
 ```java
 import cz.gil.outcome.*;
@@ -876,8 +876,8 @@ Outcome<String> result = raw.get(); // Success("hello"), no exception thrown
 ### 3.9 Cancellation, fatal errors, logging
 
 **Cancellation is not propagated to a source future.** A timeout, a fail-fast combinator that already has
-its result or a cancelled copy from `toCompletableFuture()` leaves the source running. Keep a reference
-to the source and cancel it yourself:
+its result or a cancelled copy from `toCompletableFuture()` or `toValueFuture()` leaves the source
+running. Keep a reference to the source and cancel it yourself:
 
 ```java
 import cz.gil.outcome.*;
@@ -1223,7 +1223,7 @@ Outcome<String> fromNone = Outcome.fromOption(Option.none(), () -> Cause.of("mis
 
 ## 6. CompletionStage Interop
 
-`AsyncOutcome<T>` provides two conversion methods with different trade-offs:
+`AsyncOutcome<T>` provides three conversion methods with different trade-offs:
 
 | Method | Return type | Failure behaviour | Use case |
 |--------|-------------|-------------------|----------|
@@ -1319,6 +1319,9 @@ Throwable underlying = ex2.getCause(); // instanceof IOException
 
 // Convenient shorthand via Cause.toException()
 CauseException ex3 = Cause.of("timeout").toException();
+
+// Cause.toThrowable() gives the original exception, or a CauseException if there is none
+Throwable original = Cause.of(new IOException("disk full")).toThrowable(); // the IOException itself
 
 // Recovery pattern with CompletionStage
 AsyncOutcome<String> failing = AsyncOutcome.failure(Cause.of("not found"));

@@ -97,6 +97,9 @@ public interface Cause extends Serializable {
      * the exception. A message given to {@link #of(String, Throwable)} is not part of the original
      * exception; use {@link #toException()} to keep the whole cause.
      *
+     * <p>A custom cause whose {@code exception()} throws or returns null counts as one without an
+     * exception.
+     *
      * <pre>{@code
      * IOException io = new IOException("disk full");
      * assert Cause.of(io).toThrowable() == io;
@@ -106,8 +109,13 @@ public interface Cause extends Serializable {
      * @return the original throwable, or a {@link CauseException} wrapping this cause
      */
     default Throwable toThrowable() {
-        Optional<Throwable> original = exception();
-        return original.isPresent() ? original.get() : toException();
+        Throwable original;
+        try {
+            original = exception().orElse(null);
+        } catch (Throwable broken) { // a null Optional included
+            original = null;
+        }
+        return original != null ? original : toException();
     }
 
     /**

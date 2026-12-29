@@ -78,7 +78,7 @@ The library is meant for systems that run hundreds of threads concurrently. `Out
 2. `Outcome.map/flatMap` chain vs equivalent `Either.map/flatMap` chain
 3. `zip` / `sequence` with 10, 100, 1000 elements
 
-**Overhead.** The synchronous `Outcome` allocates the same as `Either` (160 B for the benchmarked chain). `AsyncOutcome` costs more than a raw `CompletableFuture`: every stage also carries an `Outcome`. Measured with version 0.2.1 on futures that are still running when the steps are attached (JMH, Java 17, Intel Core Ultra 7 255U, median time):
+**Overhead.** The synchronous `Outcome` allocates the same as `Either` (160 B for the benchmarked chain). On success `AsyncOutcome` costs more than a raw `CompletableFuture`: every stage also carries an `Outcome`. Measured with version 0.2.1 on futures that are still running when the steps are attached (JMH, Java 17, a 4-vCPU virtual machine on Intel Core Ultra 7 255U, median time):
 
 | Operation | `CompletableFuture` | `AsyncOutcome` |
 |-----------|---------------------|----------------|
@@ -86,12 +86,12 @@ The library is meant for systems that run hundreds of threads concurrently. `Out
 | `map` + `flatMapAsync` + `recover`, success | 112 ns, 216 B | 157 ns, 448 B |
 | the same chain, failure | 1086 ns, 1040 B | 161 ns, 448 B |
 | `zip` of 2 (`thenCombine`) | 91 ns, 176 B | 590 ns, 1376 B |
-| `sequence` of 10 (`allOf`) | 0.7 µs, 1.6 kB | 6 µs, 6 kB |
-| `sequence` of 1000 (`allOf`) | 139 µs, 139 kB | 271 µs, 577 kB |
+| `sequence` of 10 (`allOf`) | 0.7 µs, 1592 B | 6 µs, 5920 B |
+| `sequence` of 1000 (`allOf`) | 139 µs, 139 298 B | 271 µs, 576 500 B |
 
-The times are indicative, those of `sequence` varied by more than half between runs. `zip` and `sequence` do more than their counterparts: they complete with the first failure. They are built from JDK stages on purpose, so that long chains of combinators do not overflow the stack.
+The times are indicative only: on a loaded machine they were up to 3.5 times higher, and those of `sequence` of 1000 differed almost 3 times even between forks of one quiet run. `zip` and `sequence` do more than their counterparts: they complete with the first failure. They are built from JDK stages on purpose, so that long chains of combinators do not overflow the stack.
 
-**Requirement:** a release must not allocate over 10 % more bytes per operation than this table (`-prof gc`, `gc.alloc.rate.norm`). Allocation is compared because it hardly depends on the load of the machine. A release that has to exceed it updates the table and says why in the changelog.
+**Requirement:** a release must not allocate over 10 % more bytes per operation than the `AsyncOutcome` column of this table (`-prof gc`, median `gc.alloc.rate.norm`, Java 17, 3 forks of 5 iterations). Allocation is compared because it hardly depends on the load of the machine. A release that has to exceed it updates the table and says why in the changelog.
 
 ---
 
@@ -267,7 +267,7 @@ An asynchronous container wrapping `CompletableFuture<Outcome<A>>`. Provides the
    - `AsyncOutcome.fromCompletableFuture(CompletableFuture<Outcome<A>> future)` — wraps directly
    - `AsyncOutcome.supply(CheckedSupplier<A> supplier, Executor executor)` — runs supplier on given executor, catches exceptions, checked ones included, as Cause
    - `AsyncOutcome.supplyOutcome(CheckedSupplier<Outcome<A>> supplier, Executor executor)` — runs supplier that returns Outcome on given executor, catches exceptions in the same way
-   - `AsyncOutcome.supplyAsync(CheckedSupplier<AsyncOutcome<A>> supplier, Executor executor)` — runs supplier that returns AsyncOutcome on given executor without nesting, catches exceptions in the same way
+   - `AsyncOutcome.supplyAsyncOutcome(CheckedSupplier<AsyncOutcome<A>> supplier, Executor executor)` — runs supplier that returns AsyncOutcome on given executor without nesting, catches exceptions in the same way
    - `AsyncOutcome.narrow(AsyncOutcome<? extends A> outcome)` — covariant narrowing helper
    - `AsyncOutcome.promise()` — returns a `Promise<A>` completed by hand: `succeed(value)`, `fail(cause)`, `outcome()`; the first completion wins
 
@@ -532,6 +532,7 @@ outcome/
 │           │   ├── AsyncOutcomeFailFastTest.java
 │           │   ├── AsyncOutcomeDeepChainTest.java
 │           │   ├── AsyncOutcomeForeignFutureTest.java
+│           │   ├── AsyncOutcomeBoundaryTest.java
 │           │   ├── AsyncOutcomeCompletionStageTest.java
 │           │   ├── AsyncOutcomeCompletionStageTckTest.java
 │           │   ├── CrossTypeCompositionTest.java
