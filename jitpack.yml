@@ -1,5 +1,7 @@
 jdk:
   - openjdk17
-# The Maven of the build image: the wrapper JitPack generates by default fails to download Maven.
+# The Maven of the JitPack image is too old for the build, and the wrapper that JitPack generates
+# by default downloads Maven from a URL that returns 404. So name the repository explicitly.
 install:
-  - mvn -B clean install -DskipTests
+  - MVNW_REPOURL=https://repo.maven.apache.org/maven2 mvn -B -N wrapper:wrapper -Dmaven=3.9.9
+  - MVNW_REPOURL=https://repo.maven.apache.org/maven2 ./mvnw -B clean install -DskipTests
